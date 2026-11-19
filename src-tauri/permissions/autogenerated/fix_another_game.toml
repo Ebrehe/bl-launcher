@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fix-another-game"
+description = "Enables the fix_another_game command without any pre-configured scope."
+commands.allow = ["fix_another_game"]
+
+[[permission]]
+identifier = "deny-fix-another-game"
+description = "Denies the fix_another_game command without any pre-configured scope."
+commands.deny = ["fix_another_game"]

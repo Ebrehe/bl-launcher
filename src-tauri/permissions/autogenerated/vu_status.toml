@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vu-status"
+description = "Enables the vu_status command without any pre-configured scope."
+commands.allow = ["vu_status"]
+
+[[permission]]
+identifier = "deny-vu-status"
+description = "Denies the vu_status command without any pre-configured scope."
+commands.deny = ["vu_status"]

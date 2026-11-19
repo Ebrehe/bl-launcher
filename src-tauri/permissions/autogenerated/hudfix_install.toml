@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hudfix-install"
+description = "Enables the hudfix_install command without any pre-configured scope."
+commands.allow = ["hudfix_install"]
+
+[[permission]]
+identifier = "deny-hudfix-install"
+description = "Denies the hudfix_install command without any pre-configured scope."
+commands.deny = ["hudfix_install"]

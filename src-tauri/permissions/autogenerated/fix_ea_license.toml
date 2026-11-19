@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-fix-ea-license"
+description = "Enables the fix_ea_license command without any pre-configured scope."
+commands.allow = ["fix_ea_license"]
+
+[[permission]]
+identifier = "deny-fix-ea-license"
+description = "Denies the fix_ea_license command without any pre-configured scope."
+commands.deny = ["fix_ea_license"]

@@ -1,0 +1,15 @@
+# build output
+node_modules/
+target/
+src-tauri/gen/
+
+# local only: notes with personal details, editor / agent settings
+CLAUDE.md
+TODO.md
+.claude/
+launch.json
+
+# leftovers
+*.part
+*.exe.old
+native/Cargo.glow.toml

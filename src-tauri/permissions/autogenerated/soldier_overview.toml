@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-soldier-overview"
+description = "Enables the soldier_overview command without any pre-configured scope."
+commands.allow = ["soldier_overview"]
+
+[[permission]]
+identifier = "deny-soldier-overview"
+description = "Denies the soldier_overview command without any pre-configured scope."
+commands.deny = ["soldier_overview"]

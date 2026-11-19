@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-product-key-prompt"
+description = "Enables the product_key_prompt command without any pre-configured scope."
+commands.allow = ["product_key_prompt"]
+
+[[permission]]
+identifier = "deny-product-key-prompt"
+description = "Denies the product_key_prompt command without any pre-configured scope."
+commands.deny = ["product_key_prompt"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vu-public-servers"
+description = "Enables the vu_public_servers command without any pre-configured scope."
+commands.allow = ["vu_public_servers"]
+
+[[permission]]
+identifier = "deny-vu-public-servers"
+description = "Denies the vu_public_servers command without any pre-configured scope."
+commands.deny = ["vu_public_servers"]

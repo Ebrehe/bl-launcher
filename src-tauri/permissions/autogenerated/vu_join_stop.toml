@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vu-join-stop"
+description = "Enables the vu_join_stop command without any pre-configured scope."
+commands.allow = ["vu_join_stop"]
+
+[[permission]]
+identifier = "deny-vu-join-stop"
+description = "Denies the vu_join_stop command without any pre-configured scope."
+commands.deny = ["vu_join_stop"]

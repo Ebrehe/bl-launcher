@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-soldier-assignments"
+description = "Enables the soldier_assignments command without any pre-configured scope."
+commands.allow = ["soldier_assignments"]
+
+[[permission]]
+identifier = "deny-soldier-assignments"
+description = "Denies the soldier_assignments command without any pre-configured scope."
+commands.deny = ["soldier_assignments"]

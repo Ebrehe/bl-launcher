@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BL Launcher</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">BL</span><span class="brand-name">Launcher</span><span class="brand-game">Battlefield 3</span></div>
+    <nav class="sections" aria-label="Sections">
+      <button class="section" data-view="servers">Servers</button>
+      <button class="section" data-view="friends">Friends <span id="friends-online" class="tab-count" title="Friends online"></span><span id="friends-requests" class="badge" title="Pending friend requests" hidden></span></button>
+      <button class="section" data-view="soldier">Soldier</button>
+      <button class="section" data-view="coop">Co-op</button>
+      <button class="section" data-view="private">Private</button>
+    </nav>
+    <input id="search" class="search" type="search" placeholder="Search server name…" autocomplete="off" spellcheck="false">
+    <div class="topbar-actions">
+      <span id="status" class="status" role="status"></span>
+      <button id="leave-queue" class="btn btn-danger" hidden>Leave queue</button>
+      <button id="refresh" class="btn">Refresh</button>
+      <button id="session" class="btn session" data-kind="wait" data-tip="Battlelog session&#10;Click to show the Battlelog window"><span id="session-avatar" class="session-avatar"></span><span id="session-text">Connecting to Battlelog…</span></button>
+      <button id="settings" class="btn btn-icon-lg" aria-label="Settings" data-tip="Settings"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94a7.6 7.6 0 0 0 0-1.88l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7 7 0 0 0-1.63-.94l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54a7 7 0 0 0-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.65 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.6 7.6 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .6.22l2.39-.96c.5.38 1.05.7 1.63.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54a7 7 0 0 0 1.63-.94l2.39.96a.5.5 0 0 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.64zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg></button>
+    </div>
+  </header>
+
+  <div class="layout" id="view-servers">
+    <aside class="filters" aria-label="Filters">
+      <p class="filters-note">Filters only apply to the “All servers” tab.</p>
+      <div id="filter-groups"></div>
+      <button id="reset" class="btn btn-ghost">Reset filters</button>
+    </aside>
+
+    <main class="list">
+      <nav class="tabs" role="tablist" aria-label="Server list">
+        <button class="tab" role="tab" data-tab="all">All servers</button>
+        <button class="tab" role="tab" data-tab="favourites">Favourites <span id="fav-count" class="tab-count"></span></button>
+        <button class="tab" role="tab" data-tab="history">History</button>
+      </nav>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-sort="name" class="col-name">Server</th>
+              <th class="col-map"><span data-sort="map">Map</span><span class="sep">/</span><span data-sort="mode">Mode</span></th>
+              <th data-sort="country" class="col-country">Country</th>
+              <th class="col-icons" aria-label="Ranked, PunkBuster, preset"></th>
+              <th data-sort="players" class="num">Players</th>
+              <th data-sort="ping" class="num">Ping</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div id="empty" class="empty" hidden></div>
+      </div>
+      <footer id="summary" class="summary"></footer>
+    </main>
+
+    <aside id="detail" class="detail" aria-label="Server details">
+      <div class="detail-placeholder">Select a server to see its details.<br>Double-click a server to join it.</div>
+    </aside>
+  </div>
+
+  <main id="view-friends" class="friends" hidden>
+    <div id="friends-body" class="friends-inner"></div>
+  </main>
+
+  <main id="view-private" class="friends" hidden>
+    <div id="private-body" class="soldier-inner pv-inner"></div>
+  </main>
+
+  <main id="view-coop" class="friends" hidden>
+    <div id="coop-body" class="soldier-inner coop-inner"></div>
+  </main>
+
+  <main id="view-soldier" class="friends" hidden>
+    <div id="soldier-body" class="soldier-inner"></div>
+  </main>
+
+  <footer id="ugm" class="ugm" role="status" aria-live="polite" hidden></footer>
+
+  <dialog id="confirm-dialog" aria-labelledby="confirm-text">
+    <p id="confirm-text" class="confirm-text"></p>
+    <div class="dialog-actions">
+      <button type="button" id="confirm-cancel" class="btn">Cancel</button>
+      <button type="button" id="confirm-ok" class="btn btn-danger">OK</button>
+    </div>
+  </dialog>
+
+  <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+    <div class="settings-top">
+      <h2 id="settings-title">Settings</h2>
+      <button type="button" id="settings-close" class="btn btn-ghost btn-small" aria-label="Close">✕</button>
+    </div>
+    <div id="settings-body" class="settings-body"></div>
+  </dialog>
+
+  <dialog id="pw-dialog" aria-labelledby="pw-title">
+    <form method="dialog" id="pw-form">
+      <h2 id="pw-title">Server password</h2>
+      <p id="pw-server" class="pw-server"></p>
+      <input id="pw-input" type="password" maxlength="64" autocomplete="off" spellcheck="false" required aria-label="Password">
+      <p id="pw-error" class="detail-error" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="pw-cancel" class="btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Join</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="data.js"></script>
+  <script src="filters.js"></script>
+  <script src="friends.js"></script>
+  <script src="ranks.js"></script>
+  <script src="dogtags.js"></script>
+  <script src="soldier.js"></script>
+  <script src="coop.js"></script>
+  <script src="private.js"></script>
+  <script src="ugm.js"></script>
+  <script src="settings.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

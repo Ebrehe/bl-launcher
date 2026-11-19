@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-static-prefix"
+description = "Enables the static_prefix command without any pre-configured scope."
+commands.allow = ["static_prefix"]
+
+[[permission]]
+identifier = "deny-static-prefix"
+description = "Denies the static_prefix command without any pre-configured scope."
+commands.deny = ["static_prefix"]

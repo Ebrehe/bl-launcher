@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-leave-queue"
+description = "Enables the leave_queue command without any pre-configured scope."
+commands.allow = ["leave_queue"]
+
+[[permission]]
+identifier = "deny-leave-queue"
+description = "Denies the leave_queue command without any pre-configured scope."
+commands.deny = ["leave_queue"]

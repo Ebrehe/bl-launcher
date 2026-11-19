@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vu-friends"
+description = "Enables the vu_friends command without any pre-configured scope."
+commands.allow = ["vu_friends"]
+
+[[permission]]
+identifier = "deny-vu-friends"
+description = "Denies the vu_friends command without any pre-configured scope."
+commands.deny = ["vu_friends"]

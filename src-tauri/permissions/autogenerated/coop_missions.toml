@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-coop-missions"
+description = "Enables the coop_missions command without any pre-configured scope."
+commands.allow = ["coop_missions"]
+
+[[permission]]
+identifier = "deny-coop-missions"
+description = "Denies the coop_missions command without any pre-configured scope."
+commands.deny = ["coop_missions"]

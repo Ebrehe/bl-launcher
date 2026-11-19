@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "session",
+  "description": "Gizli Battlelog oturum penceresi yalnızca durum bildirebilir; başka hiçbir komuta erişemez.",
+  "windows": ["battlelog"],
+  "remote": {
+    "urls": ["https://battlelog.battlefield.com/*"]
+  },
+  "permissions": ["allow-session-report", "allow-session-reply"]
+}

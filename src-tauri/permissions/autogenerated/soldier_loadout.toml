@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-soldier-loadout"
+description = "Enables the soldier_loadout command without any pre-configured scope."
+commands.allow = ["soldier_loadout"]
+
+[[permission]]
+identifier = "deny-soldier-loadout"
+description = "Denies the soldier_loadout command without any pre-configured scope."
+commands.deny = ["soldier_loadout"]

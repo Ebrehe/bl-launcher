@@ -1,0 +1,458 @@
+//! Settings: game folder, HUD fix mod, PunkBuster, EA license repair, image cache.
+//! The work itself is in tools.rs (same as the Tauri launcher's Settings).
+
+use std::sync::{Arc, Mutex};
+
+use egui::{Color32, RichText};
+use serde_json::Value;
+
+use crate::session;
+use crate::tools;
+
+const ACCENT: Color32 = Color32::from_rgb(0xf0, 0xa0, 0x30);
+const GOOD: Color32 = Color32::from_rgb(0x58, 0xc0, 0x70);
+const BAD: Color32 = Color32::from_rgb(0xe0, 0x60, 0x50);
+const DIM: Color32 = Color32::from_rgb(0x84, 0x96, 0xa6);
+const CARD: Color32 = Color32::from_rgb(0x17, 0x20, 0x29);
+
+fn settings_file() -> std::path::PathBuf {
+    session::data_dir().join("settings.json")
+}
+
+/// The game folder the user typed in Settings (None: use the registry's).
+pub fn custom_dir() -> Option<String> {
+    let v: Value = std::fs::read_to_string(settings_file()).ok().and_then(|t| serde_json::from_str(&t).ok())?;
+    v["gameDir"].as_str().map(String::from).filter(|s| !s.trim().is_empty())
+}
+
+fn set_custom_dir(dir: Option<&str>) {
+    let mut v: Value = std::fs::read_to_string(settings_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
+    if !v.is_object() {
+        v = serde_json::json!({});
+    }
+    match dir.map(str::trim).filter(|d| !d.is_empty()) {
+        Some(d) => v["gameDir"] = Value::String(d.to_string()),
+        None => {
+            v.as_object_mut().unwrap().remove("gameDir");
+        }
+    }
+    let _ = std::fs::create_dir_all(session::data_dir());
+    let _ = std::fs::write(settings_file(), v.to_string());
+}
+
+fn images_dir() -> std::path::PathBuf {
+    session::data_dir().join("images")
+}
+
+fn cache_size() -> (u64, usize) {
+    std::fs::read_dir(images_dir())
+        .map(|r| r.filter_map(|e| e.ok()?.metadata().ok()).filter(|m| m.is_file()).fold((0, 0), |(b, n), m| (b + m.len(), n + 1)))
+        .unwrap_or((0, 0))
+}
+
+fn short_date(s: &str) -> String {
+    // "2025-03-14T10:00:00Z" → "2025-03-14"
+    s.get(..10).unwrap_or(s).to_string()
+}
+
+#[derive(Default)]
+struct State {
+    info: Option<Value>,
+    steam: Option<Value>,
+    latest: Option<Result<Value, String>>,
+    cache: (u64, usize),
+    loading: bool,
+    busy: Option<&'static str>,
+    message: Option<(String, bool)>,
+}
+
+pub struct Page {
+    state: Arc<Mutex<State>>,
+    dir_input: String,
+    loaded: bool,
+}
+
+impl Page {
+    pub fn new() -> Self {
+        Page { state: Arc::default(), dir_input: custom_dir().unwrap_or_default(), loaded: false }
+    }
+
+    fn load(&self, ctx: &egui::Context) {
+        let (state, ctx) = (self.state.clone(), ctx.clone());
+        state.lock().unwrap().loading = true;
+        let need_latest = state.lock().unwrap().latest.is_none();
+        std::thread::spawn(move || {
+            let info = tools::game_tools_status(custom_dir()).ok();
+            let steam = crate::steam::steam_launch_status();
+            {
+                let mut s = state.lock().unwrap();
+                s.info = info;
+                s.steam = Some(steam);
+                s.cache = cache_size();
+                s.loading = false;
+            }
+            ctx.request_repaint();
+            if need_latest {
+                let l = tools::hudfix_latest(&session::http());
+                state.lock().unwrap().latest = Some(l);
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    /// Runs a tool in the background, shows its result and reloads the status.
+    fn run(&self, ctx: &egui::Context, name: &'static str, job: impl FnOnce() -> Result<String, String> + Send + 'static) {
+        {
+            let mut s = self.state.lock().unwrap();
+            if s.busy.is_some() {
+                return;
+            }
+            s.busy = Some(name);
+            s.message = None;
+        }
+        let (state, ctx2) = (self.state.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = job();
+            {
+                let mut s = state.lock().unwrap();
+                s.busy = None;
+                s.message = Some(match r {
+                    Ok(t) => (t, true),
+                    Err(e) => (e, false),
+                });
+            }
+            let info = tools::game_tools_status(custom_dir()).ok();
+            let steam = crate::steam::steam_launch_status();
+            let mut s = state.lock().unwrap();
+            s.info = info;
+            s.steam = Some(steam);
+            s.cache = cache_size();
+            ctx2.request_repaint();
+        });
+    }
+
+    pub fn reload(&mut self) {
+        self.loaded = false;
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if !self.loaded {
+            self.loaded = true;
+            self.load(ctx);
+        }
+        let (info, latest, cache, loading, busy, message, steam) = {
+            let s = self.state.lock().unwrap();
+            (s.info.clone(), s.latest.clone(), s.cache, s.loading, s.busy, s.message.clone(), s.steam.clone())
+        };
+        if busy.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_max_width(820.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Settings").strong().size(18.0));
+                    if loading {
+                        ui.spinner();
+                    }
+                });
+                if let Some((t, ok)) = &message {
+                    ui.colored_label(if *ok { GOOD } else { BAD }, t);
+                }
+                ui.add_space(6.0);
+                let found = info.as_ref().is_some_and(|i| i["found"].as_bool() == Some(true));
+                let running = info.as_ref().is_some_and(|i| i["running"].as_bool() == Some(true));
+                let btn = |ui: &mut egui::Ui, name: &str, label: &str, busy_label: &str, primary: bool, enabled: bool| -> bool {
+                    let text = if busy == Some(name) { busy_label } else { label };
+                    let mut b = egui::Button::new(if primary { RichText::new(text).strong().color(Color32::BLACK) } else { RichText::new(text) });
+                    if primary {
+                        b = b.fill(ACCENT);
+                    }
+                    let r = ui.add_enabled(enabled && busy.is_none(), b);
+                    if busy == Some(name) {
+                        ui.spinner();
+                    }
+                    r.clicked()
+                };
+
+                // ---- updates
+                let stage = crate::update::stage();
+                let pill = match &stage {
+                    crate::update::Stage::Available(_) => Some(("Update available", GOOD)),
+                    crate::update::Stage::UpToDate => Some(("Up to date", DIM)),
+                    _ => None,
+                };
+                section(ui, "BL Launcher", pill, |ui| {
+                    ui.label(format!("Version {} · github.com/{}", crate::update::VERSION, crate::update::REPO));
+                    match &stage {
+                        crate::update::Stage::Idle | crate::update::Stage::UpToDate => {
+                            if ui.button("Check for updates").clicked() {
+                                crate::update::check_async(ctx);
+                            }
+                        }
+                        crate::update::Stage::Checking => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Checking GitHub…");
+                            });
+                        }
+                        crate::update::Stage::Available(r) => {
+                            ui.label(RichText::new(format!("Version {} is available.", r.version)).color(GOOD).strong());
+                            if !r.notes.trim().is_empty() {
+                                ui.label(RichText::new(r.notes.trim()).color(DIM).size(12.0));
+                            }
+                            ui.horizontal(|ui| {
+                                let b = egui::Button::new(RichText::new("Update and restart").strong().color(Color32::BLACK)).fill(ACCENT);
+                                if ui.add(b).clicked() {
+                                    crate::update::update_async(ctx, r.clone());
+                                }
+                                if !r.page.is_empty() {
+                                    ui.hyperlink_to("Release page", &r.page);
+                                }
+                            });
+                            ui.label(RichText::new("The download is checked against GitHub's checksum. A running private server is stopped; the launcher restarts by itself.").color(DIM).size(12.0));
+                        }
+                        crate::update::Stage::Downloading(d, t) => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(format!("Downloading… {:.1} / {:.1} MB", *d as f64 / 1_048_576.0, *t as f64 / 1_048_576.0));
+                            });
+                        }
+                        crate::update::Stage::Failed(e) => {
+                            ui.colored_label(BAD, format!("Update check failed: {e}"));
+                            if ui.button("Try again").clicked() {
+                                crate::update::check_async(ctx);
+                            }
+                        }
+                    }
+                });
+
+                // ---- game folder
+                section(ui, "Battlefield 3 folder", None, |ui| {
+                    match &info {
+                        Some(i) if found => {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(i["dir"].as_str().unwrap_or("")).strong());
+                                if let Some(v) = i["version"].as_str() {
+                                    ui.label(RichText::new(format!("· v{v}")).color(DIM));
+                                }
+                                if custom_dir().is_none() {
+                                    ui.label(RichText::new("· detected automatically").color(DIM));
+                                }
+                            });
+                        }
+                        Some(i) => {
+                            ui.colored_label(BAD, i["error"].as_str().unwrap_or("Battlefield 3 folder not found."));
+                        }
+                        None => {}
+                    }
+                    ui.horizontal(|ui| {
+                        let hint = info.as_ref().and_then(|i| i["detected"].as_str()).unwrap_or(r"C:\Program Files\EA Games\Battlefield 3").to_string();
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.dir_input).hint_text(hint).desired_width(420.0));
+                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui.button("Use").clicked() || enter {
+                            set_custom_dir(Some(&self.dir_input));
+                            self.load(ctx);
+                        }
+                        if custom_dir().is_some() && ui.button("Auto-detect").clicked() {
+                            set_custom_dir(None);
+                            self.dir_input.clear();
+                            self.load(ctx);
+                        }
+                        if found && ui.button("Open folder").clicked() {
+                            let _ = tools::open_game_folder(custom_dir());
+                        }
+                    });
+                });
+
+                // ---- Steam
+                let sl = steam.unwrap_or(Value::Null);
+                let has_steam = sl["steam"].as_bool() == Some(true);
+                let has_account = sl["account"].as_bool() == Some(true);
+                let enabled = sl["enabled"].as_bool() == Some(true);
+                let pill = if sl.is_null() {
+                    None
+                } else if !has_steam {
+                    Some(("Steam not found", DIM))
+                } else if !has_account {
+                    Some(("No Steam account", DIM))
+                } else if enabled {
+                    Some(("On", GOOD))
+                } else {
+                    Some(("Off", DIM))
+                };
+                section(ui, "Open from Steam", pill, |ui| {
+                    ui.label("Pressing Play on Battlefield 3 in Steam opens BL Launcher instead of the Battlelog website. Joining servers keeps working as before: those game starts are passed straight through.");
+                    if sl["otherPath"].as_bool() == Some(true) {
+                        ui.colored_label(BAD, "Steam points to a BL Launcher in another folder (or the other launcher). Turn this on again to use this copy.");
+                    }
+                    let own = sl["option"].as_str().map(|o| {
+                        let l = o.to_ascii_lowercase();
+                        match l.find("%command%") {
+                            Some(p) if l[..p].contains("bl-") => o[p + 9..].trim().to_string(),
+                            _ => o.trim().to_string(),
+                        }
+                    });
+                    ui.label(RichText::new(format!("This sets the Steam launch option for Battlefield 3 to start this exe (so keep it where it is). Steam is closed and started again for the change, and your other launch options{} are kept.", own.map(|o| format!(" ({})", if o.is_empty() { "none".into() } else { o })).unwrap_or_default())).color(DIM).size(12.0));
+                    let usable = has_steam && has_account;
+                    if enabled {
+                        if btn(ui, "steam", "Turn off", "Restarting Steam…", false, usable) {
+                            self.run(ctx, "steam", || crate::steam::steam_launch_setup(false).map(|_| "Steam opens Battlefield 3 normally again".into()));
+                        }
+                    } else if btn(ui, "steam", if sl["running"].as_bool() == Some(true) { "Turn on (restarts Steam)" } else { "Turn on" }, "Restarting Steam…", true, usable) {
+                        self.run(ctx, "steam", || crate::steam::steam_launch_setup(true).map(|_| "Play in Steam now opens BL Launcher".into()));
+                    }
+                });
+
+                // ---- hudfix
+                let h = info.as_ref().map(|i| i["hudfix"].clone()).unwrap_or(Value::Null);
+                let installed = h["installed"].as_bool() == Some(true);
+                let suspended = h["suspended"].as_bool() == Some(true);
+                let lat = latest.as_ref().and_then(|l| l.as_ref().ok());
+                let release_updated = h["release"]["updated"].as_str();
+                let outdated = installed && lat.is_some_and(|l| release_updated.is_some_and(|u| l["updated"].as_str().is_some_and(|x| x != u)));
+                let unknown = installed && h["release"].is_null();
+                let supported = info.as_ref().is_some_and(|i| i["supported"].as_bool() == Some(true));
+                let pill = if !found {
+                    ("Game not found", DIM)
+                } else if outdated {
+                    ("Update available", ACCENT)
+                } else if suspended {
+                    ("Installed · off for PunkBuster", ACCENT)
+                } else if installed {
+                    ("Installed", GOOD)
+                } else {
+                    ("Not installed", DIM)
+                };
+                section(ui, "HUD fix", Some(pill), |ui| {
+                    ui.label("Scales the in-game HUD to your resolution (BF3 draws it at 720p) and adds size, opacity and colour options for each HUD element, plus sight, FOV and colour-grading options. Its options are in the game under Options → Gameplay (HUD, AIM, TAGS, VEHICLE pages).");
+                    ui.label(RichText::new("The game doesn't start on PunkBuster servers with this mod, so the launcher turns it off when you join one and back on for servers without PunkBuster.").color(DIM).size(12.0));
+                    let mut line = "Mod by Bartis1313 · github.com/Bartis1313/bf3-hudfix".to_string();
+                    if let Some(l) = lat {
+                        line += &format!(" · latest release \"{}\", {}", l["tag"].as_str().unwrap_or("?"), short_date(l["updated"].as_str().or(l["published"].as_str()).unwrap_or("")));
+                    }
+                    if let (true, Some(u)) = (installed, release_updated) {
+                        line += &format!(" · installed {}", short_date(u));
+                    }
+                    if unknown {
+                        line += " · installed outside the launcher";
+                    }
+                    ui.label(RichText::new(line).color(DIM).size(12.0));
+                    if let Some(Err(e)) = &latest {
+                        ui.label(RichText::new(format!("Couldn't check GitHub for updates: {e}")).color(DIM).size(12.0));
+                    }
+                    if found && !supported {
+                        let v = info.as_ref().and_then(|i| i["version"].as_str()).unwrap_or("an unknown version");
+                        ui.colored_label(BAD, format!("This mod supports only bf3.exe 1.6.0.0; your game is {v}."));
+                    }
+                    if running {
+                        ui.label(RichText::new("Close Battlefield 3 to install or remove the mod.").color(ACCENT));
+                    }
+                    ui.horizontal(|ui| {
+                        let ok = found && !running;
+                        if !installed {
+                            if btn(ui, "hud-install", "Install", "Installing…", true, ok && supported) {
+                                self.run(ctx, "hud-install", || tools::hudfix_install(&session::http(), custom_dir()).map(|_| "HUD fix installed".into()));
+                            }
+                        } else {
+                            if (outdated || unknown) && btn(ui, "hud-install", "Update", "Updating…", true, ok) {
+                                self.run(ctx, "hud-install", || tools::hudfix_install(&session::http(), custom_dir()).map(|_| "HUD fix updated".into()));
+                            }
+                            if btn(ui, "hud-remove", "Uninstall", "Removing…", false, ok) {
+                                self.run(ctx, "hud-remove", || tools::hudfix_uninstall(custom_dir()).map(|_| "HUD fix removed; the original game file is back".into()));
+                            }
+                        }
+                    });
+                });
+
+                // ---- PunkBuster
+                let pb = info.as_ref().map(|i| i["punkbuster"].clone()).unwrap_or(Value::Null);
+                let a = pb["serviceA"].as_str().unwrap_or("");
+                let pb_ok = !a.is_empty() && a != "missing";
+                let pill = info.as_ref().map(|_| if pb_ok { ("Installed", GOOD) } else { ("Not installed", BAD) });
+                section(ui, "PunkBuster", pill, |ui| {
+                    ui.label("Most Battlefield 3 servers run PunkBuster and kick players without it. Install or repair PunkBuster Services if you get PunkBuster kicks or errors.");
+                    if info.is_some() {
+                        let svc = |s: &str| match s {
+                            "running" => "running",
+                            "stopped" => "installed",
+                            "missing" => "missing",
+                            _ => "—",
+                        };
+                        let b = pb["serviceB"].as_str().unwrap_or("");
+                        let mut line = format!("PnkBstrA service: {} · PnkBstrB: {}", svc(a), if b == "missing" && pb_ok { "created while the game runs" } else { svc(b) });
+                        if found {
+                            line += &format!(" · game PB files: {}", if pb["files"].as_bool() == Some(true) { "present" } else { "missing" });
+                        }
+                        ui.label(RichText::new(line).color(DIM).size(12.0));
+                    }
+                    ui.label(RichText::new("Uses the installer signed by Even Balance (downloaded from evenbalance.com, or the copy that came with the game). Windows asks for administrator permission. Installing means you accept the PunkBuster EULA.").color(DIM).size(12.0));
+                    ui.horizontal(|ui| {
+                        if btn(ui, "pb", if pb_ok { "Repair PunkBuster" } else { "Install PunkBuster" }, "Waiting for the installer…", !pb_ok, true) {
+                            self.run(ctx, "pb", || tools::pb_install(&session::http(), custom_dir()).map(|_| "PunkBuster installer finished".into()));
+                        }
+                        if btn(ui, "pbsetup", "Update PunkBuster files", "PBSetup is open…", false, true) {
+                            if let Some(d) = info.as_ref().and_then(|i| i["dir"].as_str()) {
+                                ui.ctx().copy_text(d.to_string());
+                            }
+                            self.run(ctx, "pbsetup", || tools::pb_setup(&session::http()).map(|_| "PBSetup closed".into()));
+                        }
+                    });
+                    ui.label(
+                        RichText::new(format!(
+                            "Update PunkBuster files opens Even Balance's PBSetup, which updates the game's PunkBuster files when PunkBuster can't update itself. In PBSetup click \"Add a Game\", choose Battlefield 3{}, then click \"Update PunkBuster\".",
+                            if found { " and paste the game folder (copied when you press the button)" } else { "" }
+                        ))
+                        .color(DIM)
+                        .size(12.0),
+                    );
+                });
+
+                // ---- license
+                section(ui, "Product key prompt", None, |ui| {
+                    ui.label("If Battlefield 3 asks for a product key although you own it (Steam / EA app), EA's license file for it is broken. This button repairs it.");
+                    ui.label(RichText::new(r"Closes the game, moves Battlefield 3's license file out of C:\ProgramData\Electronic Arts\EA Services\License (into a backup folder there, nothing is deleted) and restarts the EA app, which writes a new one.").color(DIM).size(12.0));
+                    if btn(ui, "license", "Repair EA license", "Repairing…", false, true) {
+                        self.run(ctx, "license", || tools::fix_ea_license().map(|moved| format!("EA license repaired ({} moved). Start the game again.", moved.join(", "))));
+                    }
+                });
+
+                // ---- image cache
+                let size = if cache.0 >= 1 << 20 { format!("{:.1} MB", cache.0 as f64 / (1u64 << 20) as f64) } else { format!("{} KB", cache.0 / 1024) };
+                let cache_label = format!("{} files · {size}", cache.1);
+                section(ui, "Image cache", Some((cache_label.as_str(), DIM)), |ui| {
+                    ui.label("Weapon, map, rank and other game images are kept on disk so pages load faster.");
+                    if btn(ui, "cache", "Clear cache", "Clearing…", false, true) {
+                        self.run(ctx, "cache", || {
+                            let dir = images_dir();
+                            let mut n = 0;
+                            for e in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+                                if e.path().is_file() && std::fs::remove_file(e.path()).is_ok() {
+                                    n += 1;
+                                }
+                            }
+                            Ok(format!("Image cache cleared ({n} files). Images download again when shown; restart the launcher to drop the ones already loaded."))
+                        });
+                    }
+                });
+            });
+        });
+    }
+}
+
+fn section(ui: &mut egui::Ui, title: &str, pill: Option<(&str, Color32)>, body: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new().fill(CARD).corner_radius(6.0).inner_margin(14.0).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).strong().size(15.0));
+            if let Some((t, c)) = pill {
+                egui::Frame::new().stroke(egui::Stroke::new(1.0, c)).corner_radius(10.0).inner_margin(egui::Margin::symmetric(8, 2)).show(ui, |ui| {
+                    ui.label(RichText::new(t).size(11.0).color(c));
+                });
+            }
+        });
+        ui.add_space(4.0);
+        body(ui);
+    });
+    ui.add_space(10.0);
+}

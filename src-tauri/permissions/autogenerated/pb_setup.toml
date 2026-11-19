@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pb-setup"
+description = "Enables the pb_setup command without any pre-configured scope."
+commands.allow = ["pb_setup"]
+
+[[permission]]
+identifier = "deny-pb-setup"
+description = "Denies the pb_setup command without any pre-configured scope."
+commands.deny = ["pb_setup"]

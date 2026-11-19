@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bf3-strings"
+description = "Enables the bf3_strings command without any pre-configured scope."
+commands.allow = ["bf3_strings"]
+
+[[permission]]
+identifier = "deny-bf3-strings"
+description = "Denies the bf3_strings command without any pre-configured scope."
+commands.deny = ["bf3_strings"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-vu-open-instance"
+description = "Enables the vu_open_instance command without any pre-configured scope."
+commands.allow = ["vu_open_instance"]
+
+[[permission]]
+identifier = "deny-vu-open-instance"
+description = "Denies the vu_open_instance command without any pre-configured scope."
+commands.deny = ["vu_open_instance"]

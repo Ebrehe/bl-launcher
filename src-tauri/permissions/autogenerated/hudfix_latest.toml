@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hudfix-latest"
+description = "Enables the hudfix_latest command without any pre-configured scope."
+commands.allow = ["hudfix_latest"]
+
+[[permission]]
+identifier = "deny-hudfix-latest"
+description = "Denies the hudfix_latest command without any pre-configured scope."
+commands.deny = ["hudfix_latest"]

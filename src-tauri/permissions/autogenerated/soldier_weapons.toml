@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-soldier-weapons"
+description = "Enables the soldier_weapons command without any pre-configured scope."
+commands.allow = ["soldier_weapons"]
+
+[[permission]]
+identifier = "deny-soldier-weapons"
+description = "Denies the soldier_weapons command without any pre-configured scope."
+commands.deny = ["soldier_weapons"]

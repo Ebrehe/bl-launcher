@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-soldier-vehicles"
+description = "Enables the soldier_vehicles command without any pre-configured scope."
+commands.allow = ["soldier_vehicles"]
+
+[[permission]]
+identifier = "deny-soldier-vehicles"
+description = "Denies the soldier_vehicles command without any pre-configured scope."
+commands.deny = ["soldier_vehicles"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hudfix-prepare"
+description = "Enables the hudfix_prepare command without any pre-configured scope."
+commands.allow = ["hudfix_prepare"]
+
+[[permission]]
+identifier = "deny-hudfix-prepare"
+description = "Denies the hudfix_prepare command without any pre-configured scope."
+commands.deny = ["hudfix_prepare"]

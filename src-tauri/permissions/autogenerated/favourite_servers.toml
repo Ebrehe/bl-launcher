@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-favourite-servers"
+description = "Enables the favourite_servers command without any pre-configured scope."
+commands.allow = ["favourite_servers"]
+
+[[permission]]
+identifier = "deny-favourite-servers"
+description = "Denies the favourite_servers command without any pre-configured scope."
+commands.deny = ["favourite_servers"]

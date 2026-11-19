@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pb-install"
+description = "Enables the pb_install command without any pre-configured scope."
+commands.allow = ["pb_install"]
+
+[[permission]]
+identifier = "deny-pb-install"
+description = "Denies the pb_install command without any pre-configured scope."
+commands.deny = ["pb_install"]

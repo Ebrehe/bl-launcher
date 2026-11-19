@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ugm-action"
+description = "Enables the ugm_action command without any pre-configured scope."
+commands.allow = ["ugm_action"]
+
+[[permission]]
+identifier = "deny-ugm-action"
+description = "Denies the ugm_action command without any pre-configured scope."
+commands.deny = ["ugm_action"]

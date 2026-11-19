@@ -184,7 +184,8 @@ pub fn server_detail(http: &reqwest::blocking::Client, guid: &str) -> Result<Det
         players: v["context"]["players"]
             .as_array()
             .map(|l| {
-                l.iter()
+                let mut list: Vec<RosterLine> = l
+                    .iter()
                     .map(|p| {
                         let pe = &p["persona"];
                         RosterLine {
@@ -193,7 +194,10 @@ pub fn server_detail(http: &reqwest::blocking::Client, guid: &str) -> Result<Det
                             clan: pe["clanTag"].as_str().unwrap_or("").to_string(),
                         }
                     })
-                    .collect()
+                    .collect();
+                // Alphabetical by soldier name (clan tags left out), case-insensitive.
+                list.sort_by_key(|p| p.name.to_lowercase());
+                list
             })
             .unwrap_or_default(),
     })

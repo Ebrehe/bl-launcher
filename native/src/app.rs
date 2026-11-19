@@ -1427,13 +1427,18 @@ impl crate::window::App for App {
                                 if !d.players.is_empty() {
                                     ui.add_space(8.0);
                                     ui.label(RichText::new(format!("PLAYERS ({})", d.players.len())).strong().size(12.0).color(ACCENT));
-                                    ui.horizontal_wrapped(|ui| {
-                                        for p in &d.players {
-                                            let text = if p.clan.is_empty() { p.name.clone() } else { format!("[{}] {}", p.clan, p.name) };
-                                            let b = ui.add(egui::Button::new(RichText::new(text).size(12.0)).frame(false));
-                                            if !p.persona_id.is_empty() && b.on_hover_text("Open soldier").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                                open_soldier = Some(crate::soldier::Persona { id: p.persona_id.clone(), name: p.name.clone() });
+                                    // Two columns, alphabetical row by row (left, right, next line).
+                                    let col_w = (ui.available_width() - 12.0) / 2.0;
+                                    egui::Grid::new("roster").num_columns(2).spacing([12.0, 2.0]).min_col_width(col_w).max_col_width(col_w).show(ui, |ui| {
+                                        for pair in d.players.chunks(2) {
+                                            for p in pair {
+                                                let text = if p.clan.is_empty() { p.name.clone() } else { format!("[{}] {}", p.clan, p.name) };
+                                                let b = ui.add(egui::Button::new(RichText::new(text).size(12.0)).frame(false).truncate());
+                                                if !p.persona_id.is_empty() && b.on_hover_text("Open soldier").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                                    open_soldier = Some(crate::soldier::Persona { id: p.persona_id.clone(), name: p.name.clone() });
+                                                }
                                             }
+                                            ui.end_row();
                                         }
                                     });
                                 }

@@ -1,6 +1,6 @@
 [package]
 name = "bl-native"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "BL Launcher without a resident WebView: native UI, Battlelog over plain HTTP, WebView only to sign in."
 
@@ -19,10 +19,13 @@ serde_json = "1"
 # Sign-in window only (separate process, see login.rs).
 wry = "0.57"
 tao = "0.37"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Com", "Win32_System_Time", "Win32_Security"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Console", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Com", "Win32_System_Time", "Win32_Security", "Win32_UI_Input_XboxController", "Win32_Graphics_Gdi"] }
 winreg = "0.55"
 ping-rs = "0.1"
 rusqlite = { version = "0.32", features = ["bundled"] }
+
+[build-dependencies]
+winresource = "0.1"
 
 # The rasterizer is slow without optimizations, even in debug builds.
 [profile.dev.package."*"]

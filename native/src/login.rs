@@ -40,6 +40,15 @@ pub fn run(silent: bool) -> ! {
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
         .with_title("Sign in to Battlelog")
+        .with_window_icon(
+            image::load_from_memory(include_bytes!("../assets/128x128.png"))
+                .ok()
+                .map(|i| i.into_rgba8())
+                .and_then(|i| {
+                    let (w, h) = i.dimensions();
+                    tao::window::Icon::from_rgba(i.into_raw(), w, h).ok()
+                }),
+        )
         .with_inner_size(tao::dpi::LogicalSize::new(980.0, 760.0))
         .with_visible(!silent)
         .build(&event_loop)

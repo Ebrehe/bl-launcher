@@ -93,6 +93,10 @@ pub struct App {
     auth: Arc<Mutex<Auth>>,
     images: Images,
     selected: Option<String>,
+    /// The server list as shown (guid, password), for the controller's D-pad.
+    visible: Vec<(String, bool)>,
+    /// Scroll the server table to this row next frame.
+    scroll_row: Option<usize>,
     search: String,
     password: String,
     tab: Tab,
@@ -129,6 +133,8 @@ impl App {
             auth: Arc::new(Mutex::new(Auth::Checking)),
             images: Images::new(ctx.clone()),
             selected: None,
+            visible: Vec::new(),
+            scroll_row: None,
             search: String::new(),
             password: String::new(),
             tab: Tab::All,
@@ -1024,7 +1030,66 @@ fn setup_style(ctx: &egui::Context) {
     });
 }
 
+impl App {
+    fn refresh_section(&mut self, ctx: &egui::Context) {
+        match self.section {
+            Section::Servers => self.refresh(ctx),
+            Section::Friends => self.load_friends(ctx),
+            Section::Soldier => self.soldier.reload(),
+            Section::Settings => self.settings.reload(),
+            Section::Coop => self.coop_requested = false,
+            Section::Private => self.private.reload(),
+        }
+    }
+}
+
 impl crate::window::App for App {
+    /// Controller: LB/RB switch sections, Y refreshes; on the server list the D-pad moves the
+    /// selection (while no widget has keyboard focus) and Start joins.
+    fn gamepad(&mut self, ctx: &egui::Context, pad: crate::gamepad::Pad) -> bool {
+        use crate::gamepad::Pad;
+        const ORDER: [Section; 5] = [Section::Servers, Section::Friends, Section::Soldier, Section::Coop, Section::Private];
+        let servers = self.section == Section::Servers;
+        match pad {
+            Pad::Lb | Pad::Rb => {
+                let n = ORDER.len();
+                let i = ORDER.iter().position(|s| *s == self.section).unwrap_or(0);
+                self.section = ORDER[if pad == Pad::Rb { (i + 1) % n } else { (i + n - 1) % n }];
+                ctx.memory_mut(|m| m.stop_text_input());
+                true
+            }
+            Pad::Y => {
+                self.refresh_section(ctx);
+                true
+            }
+            Pad::Up | Pad::Down if servers && !self.visible.is_empty() && ctx.memory(|m| m.focused()).is_none() => {
+                let cur = self.selected.as_ref().and_then(|g| self.visible.iter().position(|v| &v.0 == g));
+                let i = match (cur, pad) {
+                    (None, _) => 0,
+                    (Some(i), Pad::Up) => i.saturating_sub(1),
+                    (Some(i), _) => (i + 1).min(self.visible.len() - 1),
+                };
+                let g = self.visible[i].0.clone();
+                if self.selected.as_deref() != Some(g.as_str()) {
+                    self.password.clear();
+                    self.details.lock().unwrap().remove(&g);
+                }
+                self.selected = Some(g);
+                self.scroll_row = Some(i);
+                true
+            }
+            Pad::Start if servers && ctx.memory(|m| m.focused()).is_none() => {
+                if let Some(g) = self.selected.clone() {
+                    if !self.visible.iter().any(|v| v.0 == g && v.1) {
+                        self.join(ctx, g, None);
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
         let auth = self.auth.lock().unwrap().clone();
@@ -1154,15 +1219,8 @@ impl crate::window::App for App {
                             }
                         }
                     }
-                    if ui.button("Refresh").clicked() {
-                        match self.section {
-                            Section::Servers => self.refresh(ctx),
-                            Section::Friends => self.load_friends(ctx),
-                            Section::Soldier => self.soldier.reload(),
-                            Section::Settings => self.settings.reload(),
-                            Section::Coop => self.coop_requested = false,
-                            Section::Private => self.private.reload(),
-                        }
+                    if ui.button("Refresh").on_hover_text("Controller: Y").clicked() {
+                        self.refresh_section(ctx);
                     }
                 });
             });
@@ -1275,6 +1333,7 @@ impl crate::window::App for App {
             let o = if asc { o } else { o.reverse() };
             o.then_with(|| a.name.cmp(&b.name))
         });
+        self.visible = list.iter().map(|s| (s.guid.clone(), s.password)).collect();
         let favs = self.favs.lock().unwrap().clone();
         let preset_name = |p: u32| match p {
             1 => "Normal",
@@ -1517,7 +1576,11 @@ impl crate::window::App for App {
             }
             let mut clicked: Option<(String, bool)> = None;
             let mut sort_by: Option<SortKey> = None;
-            TableBuilder::new(ui)
+            let mut table = TableBuilder::new(ui);
+            if let Some(r) = self.scroll_row.take() {
+                table = table.scroll_to_row(r, None);
+            }
+            table
                 .striped(true)
                 .sense(egui::Sense::click())
                 .column(Column::exact(56.0))

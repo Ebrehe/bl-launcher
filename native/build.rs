@@ -31,6 +31,17 @@ fn embed_tunnel() {
     }
 }
 
+/// The exe's icon (Explorer, taskbar, shortcuts); the window icon is set in window.rs.
+fn embed_icon() {
+    println!("cargo:rerun-if-changed=assets/icon.ico");
+    let mut res = winresource::WindowsResource::new();
+    res.set_icon("assets/icon.ico");
+    if let Err(e) = res.compile() {
+        println!("cargo:warning=icon not embedded: {e}");
+    }
+}
+
 fn main() {
     embed_tunnel();
+    embed_icon();
 }

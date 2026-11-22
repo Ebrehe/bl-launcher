@@ -16,6 +16,15 @@ use winit::window::{Window, WindowId};
 
 pub trait App {
     fn ui(&mut self, ui: &mut egui::Ui);
+    /// A controller button went down; true if the app handled it (otherwise window.rs does
+    /// the default: A click, B Escape, D-pad moves keyboard focus).
+    fn gamepad(&mut self, _ctx: &egui::Context, _pad: crate::gamepad::Pad) -> bool {
+        false
+    }
+}
+
+fn key(key: egui::Key) -> [egui::Event; 2] {
+    [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() })
 }
 
 pub struct Options {
@@ -35,6 +44,10 @@ struct Runner<A: App, F: FnOnce(&egui::Context) -> A> {
     surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
     renderer: EguiSoftwareRender,
     next_frame: Option<Instant>,
+    /// Controller A is held as the left mouse button.
+    pad_a_down: bool,
+    /// The D-pad moved focus: put the cursor on the focused widget after the frame.
+    pad_follow_focus: bool,
 }
 
 impl<A: App, F: FnOnce(&egui::Context) -> A> Runner<A, F> {
@@ -52,8 +65,65 @@ impl<A: App, F: FnOnce(&egui::Context) -> A> Runner<A, F> {
             return;
         };
 
+        let pad = crate::gamepad::take();
+        if !pad.is_empty() && window.has_focus() {
+            use crate::gamepad::{Input, Pad};
+            let ppp = self.ctx.pixels_per_point();
+            let (cx, cy) = crate::gamepad::cursor_in_client();
+            let pos = egui::pos2(cx as f32, cy as f32) / ppp;
+            let focused = self.ctx.memory(|m| m.focused()).is_some();
+            let mut events = Vec::new();
+            for i in pad {
+                match i {
+                    Input::Pointer => {}
+                    Input::Scroll(x, y) => events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(x, y),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: Default::default(),
+                    }),
+                    Input::Button(p, true) if app.gamepad(&self.ctx, p) => {}
+                    Input::Button(p, down) => {
+                        let click = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                        match (p, down) {
+                            (Pad::A, true) => {
+                                events.push(egui::Event::PointerMoved(pos));
+                                events.push(click(true));
+                                self.pad_a_down = true;
+                            }
+                            (Pad::A, false) if self.pad_a_down => {
+                                events.push(click(false));
+                                self.pad_a_down = false;
+                            }
+                            (Pad::B, true) => events.extend(key(egui::Key::Escape)),
+                            (Pad::X | Pad::Start, true) => events.extend(key(egui::Key::Enter)),
+                            (d, true) if d.is_direction() => {
+                                // Nothing focused yet: the first press focuses the first widget.
+                                events.extend(key(match d {
+                                    _ if !focused => egui::Key::Tab,
+                                    Pad::Up => egui::Key::ArrowUp,
+                                    Pad::Down => egui::Key::ArrowDown,
+                                    Pad::Left => egui::Key::ArrowLeft,
+                                    _ => egui::Key::ArrowRight,
+                                }));
+                                self.pad_follow_focus = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            state.egui_input_mut().events.extend(events);
+        }
         let input = state.take_egui_input(&window);
         let out = self.ctx.run_ui(input, |ui| app.ui(ui));
+        if std::mem::take(&mut self.pad_follow_focus) {
+            if let Some(r) = self.ctx.memory(|m| m.focused()).and_then(|id| self.ctx.read_response(id)) {
+                let c = r.rect.intersect(self.ctx.content_rect()).center() * out.pixels_per_point;
+                crate::gamepad::move_cursor_to(c.x as i32, c.y as i32);
+            }
+        }
         state.handle_platform_output(&window, out.platform_output);
         let primitives = self.ctx.tessellate(out.shapes, out.pixels_per_point);
 
@@ -108,13 +178,18 @@ impl<A: App, F: FnOnce(&egui::Context) -> A> ApplicationHandler<()> for Runner<A
             .with_min_inner_size(winit::dpi::LogicalSize::new(
                 self.options.min_size.0,
                 self.options.min_size.1,
-            ));
+            ))
+            .with_window_icon(icon());
         let window = Arc::new(el.create_window(attrs).expect("window"));
         {
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
             if let Ok(h) = window.window_handle() {
                 if let RawWindowHandle::Win32(w) = h.as_raw() {
                     crate::single::set_window(w.hwnd.get());
+                    let proxy = self.proxy.clone();
+                    crate::gamepad::start(w.hwnd.get(), move || {
+                        let _ = proxy.send_event(());
+                    });
                 }
             }
         }
@@ -185,6 +260,13 @@ impl<A: App, F: FnOnce(&egui::Context) -> A> ApplicationHandler<()> for Runner<A
     }
 }
 
+/// The BL icon for the title bar and taskbar (the exe's own icon is embedded by build.rs).
+fn icon() -> Option<winit::window::Icon> {
+    let img = image::load_from_memory(include_bytes!("../assets/128x128.png")).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    winit::window::Icon::from_rgba(img.into_raw(), w, h).ok()
+}
+
 pub fn run<A: App, F: FnOnce(&egui::Context) -> A>(
     options: Options,
     make: F,
@@ -204,6 +286,8 @@ pub fn run<A: App, F: FnOnce(&egui::Context) -> A>(
         // Caching keeps the last frame's unchanged parts; repaints after input stay cheap.
         renderer: EguiSoftwareRender::new(ColorFieldOrder::Bgra).with_caching(true),
         next_frame: None,
+        pad_a_down: false,
+        pad_follow_focus: false,
     };
     event_loop.run_app(&mut runner).map_err(|e| e.to_string())
 }

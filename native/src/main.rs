@@ -9,6 +9,7 @@ mod countries;
 mod data;
 mod filters;
 mod friends;
+mod gamepad;
 mod game;
 mod gear;
 mod images;

@@ -10,6 +10,9 @@
 //!   process exits at once, so Steam doesn't consider the game running.
 //! The launch option lives in `<Steam>\userdata\<account>\config\localconfig.vdf`; Steam reads
 //! it at start and rewrites it on exit, so it is edited while Steam is closed.
+//! Under Wine/Proton the Steam client is the Linux one: see steam/linux.rs.
+
+mod linux;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -185,16 +188,24 @@ pub fn steam_exe() -> Option<PathBuf> {
     steam_dir().map(|d| d.join("steam.exe"))
 }
 
-/// The signed-in (most recent) Steam account's localconfig.vdf.
+/// The signed-in (most recent) Steam account's localconfig.vdf. Newer clients no longer write
+/// `MostRecent`; the latest `Timestamp` (sign-in time) picks the account then.
 fn localconfig(steam: &Path) -> Option<PathBuf> {
     let users = std::fs::read_to_string(steam.join(r"config\loginusers.vdf")).ok()?;
     let tree = parse(&users).ok()?;
     let list = tree.iter().find(|(k, _)| k.eq_ignore_ascii_case("users"))?;
     let Node::Block(list) = &list.1 else { return None };
+    let field = |n: &Node, name: &str| match n {
+        Node::Block(b) => b.iter().find_map(|(k, v)| match v {
+            Node::Value(v) if k.eq_ignore_ascii_case(name) => Some(v.clone()),
+            _ => None,
+        }),
+        Node::Value(_) => None,
+    };
     let recent = list
         .iter()
-        .find(|(_, n)| matches!(n, Node::Block(b) if b.iter().any(|(k, v)| k.eq_ignore_ascii_case("MostRecent") && *v == Node::Value("1".into()))))
-        .or_else(|| list.first())?;
+        .find(|(_, n)| field(n, "MostRecent").as_deref() == Some("1"))
+        .or_else(|| list.iter().max_by_key(|(_, n)| field(n, "Timestamp").and_then(|t| t.parse::<u64>().ok()).unwrap_or(0)))?;
     let id64: u64 = recent.0.parse().ok()?;
     let account = id64.checked_sub(76_561_197_960_265_728)?;
     let f = steam.join(format!(r"userdata\{account}\config\localconfig.vdf"));
@@ -222,7 +233,13 @@ fn steam_running() -> bool {
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("steam.exe"))
 }
 
+/// Steam's state for Settings: `steam`, `account`, `enabled`, `otherPath` (Steam starts another
+/// copy), `option` (the whole launch option), `own` (the user's part of it), `running`; with the
+/// Linux client also `linux` and `session` (see linux::status).
 pub fn steam_launch_status() -> Value {
+    if crate::wine::active() {
+        return linux::status();
+    }
     let exe = std::env::current_exe().ok();
     let Some(steam) = steam_dir() else { return json!({ "steam": false }) };
     let Some(file) = localconfig(&steam) else { return json!({ "steam": true, "account": false }) };
@@ -231,13 +248,16 @@ pub fn steam_launch_status() -> Value {
     json!({
         "steam": true, "account": true, "enabled": on,
         "otherPath": !on && (option.to_ascii_lowercase().contains("bl-launcher") || option.to_ascii_lowercase().contains("bl-native")),
-        "option": option, "running": steam_running(),
+        "option": option, "own": user_options(&option), "running": steam_running(),
     })
 }
 
 /// Turns "Play opens BL Launcher" on or off. Closes Steam first (it rewrites the file on exit),
-/// keeps a backup, and starts Steam again.
-pub fn steam_launch_setup(enable: bool) -> Result<(), String> {
+/// keeps a backup, and starts Steam again. Ok: what to tell the user.
+pub fn steam_launch_setup(enable: bool) -> Result<String, String> {
+    if crate::wine::active() {
+        return linux::setup(enable);
+    }
     let steam = steam_dir().ok_or("Steam isn't installed")?;
     let file = localconfig(&steam).ok_or("No signed-in Steam account found")?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -253,11 +273,32 @@ pub fn steam_launch_setup(enable: bool) -> Result<(), String> {
         }
         std::thread::sleep(std::time::Duration::from_secs(2));
     }
-    let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+    set_option(&file, |existing| compose(existing, enable.then_some(exe.as_path())))?;
+    if was_running {
+        let _ = Command::new(steam.join("steam.exe")).arg("-silent").spawn();
+    }
+    Ok(done_message(enable).into())
+}
+
+/// Under Wine: keeps the Linux "Open from Steam" script current after an update.
+pub fn after_start() {
+    if crate::wine::active() {
+        linux::refresh();
+    }
+}
+
+fn done_message(enable: bool) -> &'static str {
+    if enable { "Play in Steam now opens BL Launcher" } else { "Steam opens Battlefield 3 normally again" }
+}
+
+/// Replaces BF3's launch option in localconfig.vdf with `f(current option)` (Steam must be
+/// closed). The first change keeps a backup next to it.
+fn set_option(file: &Path, f: impl FnOnce(&str) -> String) -> Result<(), String> {
+    let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
     let mut tree = parse(&text)?;
     let backup = file.with_extension("vdf.bl-backup");
     if !backup.is_file() {
-        std::fs::copy(&file, &backup).map_err(|e| format!("Couldn't back up Steam's settings: {e}"))?;
+        std::fs::copy(file, &backup).map_err(|e| format!("Couldn't back up Steam's settings: {e}"))?;
     }
     {
         let app = block_mut(&mut tree, &["UserLocalConfigStore", "Software", "Valve", "Steam", "apps", APP_ID]);
@@ -268,7 +309,7 @@ pub fn steam_launch_setup(enable: bool) -> Result<(), String> {
                 _ => None,
             })
             .unwrap_or_default();
-        let value = compose(&existing, enable.then_some(exe.as_path()));
+        let value = f(&existing);
         app.retain(|(k, _)| !k.eq_ignore_ascii_case("LaunchOptions"));
         if !value.is_empty() {
             app.push(("LaunchOptions".into(), Node::Value(value)));
@@ -278,11 +319,7 @@ pub fn steam_launch_setup(enable: bool) -> Result<(), String> {
     write(&tree, 0, &mut out);
     let tmp = file.with_extension("vdf.bl-tmp");
     std::fs::write(&tmp, out).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &file).map_err(|e| e.to_string())?;
-    if was_running {
-        let _ = Command::new(steam.join("steam.exe")).arg("-silent").spawn();
-    }
-    Ok(())
+    std::fs::rename(&tmp, file).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

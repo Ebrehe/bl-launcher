@@ -109,8 +109,8 @@ the processes belonging to that session. Closing only the BF3 window can leave
 the EA client running.
 
 On its own, this keeps the stock BF3/Battlelog startup. To make Steam's Play
-button open BL Launcher, see the next section; it can be combined with this
-helper. Clear the added launch option to undo the optional helper; no registry
+button open BL Launcher instead, see the next section. That does not need this
+helper: combined with it, Play also opens the EA App. Clear the added launch option to undo the optional helper; no registry
 rewrite or extra service is installed.
 
 ## Play in Steam opens BL Launcher
@@ -125,8 +125,7 @@ client:
 - It writes `bl-launcher-steam.sh` to the launcher's settings folder in BF3's
   prefix (`%LOCALAPPDATA%\com.bl.launcher.native`).
 - It puts `sh "<script>" "<bl-native.exe>"` right before `%command%` in BF3's
-  launch options. Your other launch options keep their place, including the
-  helper above.
+  launch options. Your other launch options keep their place.
 - Steam rewrites that file when it exits. The launcher closes Steam
   (`steam://exit`), changes the file, and starts Steam again. Inside Steam's
   runtime container (Protontricks), it starts Steam through the desktop portal;

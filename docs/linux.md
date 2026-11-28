@@ -108,11 +108,44 @@ It preserves Steam's runtime/reaper and game arguments. **Stop** in Steam ends
 the processes belonging to that session. Closing only the BF3 window can leave
 the EA client running.
 
-This preserves the stock BF3/Battlelog startup; it does not make Steam's Play
-button open BL Launcher. Launch BL Launcher separately with the first command.
-The app's **Open from Steam** settings switch configures Windows Steam and must
-not be used to configure native Linux Steam. Clear the added launch option to
-undo the optional helper; no registry rewrite or extra service is installed.
+On its own, this keeps the stock BF3/Battlelog startup. To make Steam's Play
+button open BL Launcher, see the next section; it can be combined with this
+helper. Clear the added launch option to undo the optional helper; no registry
+rewrite or extra service is installed.
+
+## Play in Steam opens BL Launcher
+
+Start BL Launcher with the launch command above. Then use **Settings → Open
+from Steam → Turn on**. Under Proton, this switch configures the Linux Steam
+client:
+
+- It finds Steam through the path Proton passes, `~/.steam/root`,
+  `~/.local/share/Steam` or Flatpak's Steam folder. It then reads the signed-in
+  account's `localconfig.vdf`.
+- It writes `bl-launcher-steam.sh` to the launcher's settings folder in BF3's
+  prefix (`%LOCALAPPDATA%\com.bl.launcher.native`).
+- It puts `sh "<script>" "<bl-native.exe>"` right before `%command%` in BF3's
+  launch options. Your other launch options keep their place, including the
+  helper above.
+- Steam rewrites that file when it exits. The launcher closes Steam
+  (`steam://exit`), changes the file, and starts Steam again. Inside Steam's
+  runtime container (Protontricks), it starts Steam through the desktop portal;
+  otherwise it runs `steam -silent`. If Steam does not start again, open it
+  yourself.
+
+On Play, the script replaces the EA App's `steam2ea://` link with
+`bl-native.exe`. Proton then opens BL Launcher in BF3's prefix, inside Steam's
+game session. Game starts that come through Steam keep their command. Both use
+Proton's `run` verb, so they do not wait for an open launcher or EA App to exit.
+When you join a server and the EA App is not running, the launcher starts
+`EADesktop.exe` directly. Keep `bl-native.exe` where it was when you turned the
+switch on.
+
+When Steam itself started the launcher (Play), closing Steam would also close
+the launcher, so the switch is disabled. Exit Steam, start the launcher with
+the launch command, and change the switch there. To undo the change without the
+launcher, remove the `sh "…/bl-launcher-steam.sh" "…"` part from BF3's launch
+options in Steam. Flatpak Steam is not tested.
 
 ## Controllers and Gamescope
 
@@ -155,7 +188,7 @@ From the repository root:
 
 ```sh
 python3 -m unittest discover -s scripts/linux -p 'test_*.py' -v
-cargo test --locked --manifest-path native/Cargo.toml tools::tests
+cargo test --locked --manifest-path native/Cargo.toml -- tools::tests steam::
 ```
 
 Run the Rust command on Windows, or build/run the Windows tests with cargo-xwin

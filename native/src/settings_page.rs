@@ -302,21 +302,23 @@ impl Page {
                     if sl["otherPath"].as_bool() == Some(true) {
                         ui.colored_label(BAD, "Steam points to a BL Launcher in another folder (or the other launcher). Turn this on again to use this copy.");
                     }
-                    let own = sl["option"].as_str().map(|o| {
-                        let l = o.to_ascii_lowercase();
-                        match l.find("%command%") {
-                            Some(p) if l[..p].contains("bl-") => o[p + 9..].trim().to_string(),
-                            _ => o.trim().to_string(),
-                        }
-                    });
-                    ui.label(RichText::new(format!("This sets the Steam launch option for Battlefield 3 to start this exe (so keep it where it is). Steam is closed and started again for the change, and your other launch options{} are kept.", own.map(|o| format!(" ({})", if o.is_empty() { "none".into() } else { o })).unwrap_or_default())).color(DIM).size(12.0));
-                    let usable = has_steam && has_account;
+                    let linux = sl["linux"].as_bool() == Some(true);
+                    let running = sl["running"].as_bool() == Some(true);
+                    // Steam started BL Launcher's Wine (Play): closing Steam would close it too.
+                    let in_session = running && sl["session"].as_bool() == Some(true);
+                    if in_session {
+                        ui.colored_label(BAD, "Steam started BL Launcher, so it can't close and restart Steam for this change. Exit Steam, start BL Launcher outside Steam (docs/linux.md) and change it there.");
+                    }
+                    let own = sl["own"].as_str().map(|o| format!(" ({})", if o.is_empty() { "none" } else { o })).unwrap_or_default();
+                    let what = if linux { "run a small script that starts this exe with Battlefield 3's Proton" } else { "start this exe" };
+                    ui.label(RichText::new(format!("This sets the Steam launch option for Battlefield 3 to {what} (so keep it where it is). Steam is closed and started again for the change, and your other launch options{own} are kept.")).color(DIM).size(12.0));
+                    let usable = has_steam && has_account && !in_session;
                     if enabled {
                         if btn(ui, "steam", "Turn off", "Restarting Steam…", false, usable) {
-                            self.run(ctx, "steam", || crate::steam::steam_launch_setup(false).map(|_| "Steam opens Battlefield 3 normally again".into()));
+                            self.run(ctx, "steam", || crate::steam::steam_launch_setup(false));
                         }
-                    } else if btn(ui, "steam", if sl["running"].as_bool() == Some(true) { "Turn on (restarts Steam)" } else { "Turn on" }, "Restarting Steam…", true, usable) {
-                        self.run(ctx, "steam", || crate::steam::steam_launch_setup(true).map(|_| "Play in Steam now opens BL Launcher".into()));
+                    } else if btn(ui, "steam", if running { "Turn on (restarts Steam)" } else { "Turn on" }, "Restarting Steam…", true, usable) {
+                        self.run(ctx, "steam", || crate::steam::steam_launch_setup(true));
                     }
                 });
 

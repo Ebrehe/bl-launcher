@@ -630,7 +630,11 @@ fn ensure_ea(report: &mut impl FnMut(Progress)) -> Result<(), String> {
     match ea_state() {
         EaState::Ready => return Ok(()),
         EaState::Down => {
-            let path = crate::tools::ea_launcher_path().ok_or("EA app not found; make sure it is installed.")?;
+            let path = crate::wine::active()
+                .then(crate::tools::ea_desktop_path)
+                .flatten()
+                .or_else(crate::tools::ea_launcher_path)
+                .ok_or("EA app not found; make sure it is installed.")?;
             std::process::Command::new(path).spawn().map_err(|e| format!("Couldn't start the EA app: {e}"))?;
         }
         EaState::NotSignedIn => {}

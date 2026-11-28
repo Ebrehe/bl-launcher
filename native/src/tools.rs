@@ -777,6 +777,26 @@ pub fn open_game_folder(dir: Option<String>) -> Result<(), String> {
     Command::new("explorer.exe").arg(&game).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// EADesktop.exe next to the EASteamLauncher.exe that Steam's BF3 starts (a versioned folder).
+/// Under Wine, EALauncher.exe's chain can fail to bring the client up; the Linux helpers start
+/// EADesktop.exe directly (docs/linux.md).
+pub fn ea_desktop_path() -> Option<PathBuf> {
+    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+    let hklm = winreg::RegKey::predef(HKEY_LOCAL_MACHINE);
+    for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+        let Ok(key) = hklm.open_subkey_with_flags(r"SOFTWARE\Electronic Arts\EA Desktop", KEY_READ | view) else { continue };
+        for name in ["EaSteam2EAAppPath", "ClientPath"] {
+            let Ok(path) = key.get_value::<String, _>(name) else { continue };
+            let path = PathBuf::from(path);
+            let desktop = if name == "ClientPath" { path } else { path.with_file_name("EADesktop.exe") };
+            if desktop.is_file() {
+                return Some(desktop);
+            }
+        }
+    }
+    None
+}
+
 pub fn ea_launcher_path() -> Option<PathBuf> {
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
     let hklm = winreg::RegKey::predef(HKEY_LOCAL_MACHINE);

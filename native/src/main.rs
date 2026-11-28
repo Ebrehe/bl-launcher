@@ -26,6 +26,7 @@ mod tools;
 mod update;
 mod vu;
 mod window;
+mod wine;
 
 fn main() -> Result<(), String> {
     // Started by Steam (launch option): pass game starts through, open the launcher for Play.
@@ -40,6 +41,7 @@ fn main() -> Result<(), String> {
     if !single::acquire() {
         return Ok(());
     }
+    steam::after_start();
     let options = window::Options {
         title: "BL Launcher".into(),
         size: (1320.0, 820.0),

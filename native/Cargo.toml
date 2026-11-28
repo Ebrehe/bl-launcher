@@ -5,7 +5,9 @@ edition = "2021"
 description = "BL Launcher without a resident WebView: native UI, Battlelog over plain HTTP, WebView only to sign in."
 
 [dependencies]
-egui = "0.37"
+# egui 0.37 does not bundle fonts by default. Keep a fallback when Segoe UI
+# is unavailable, as in Wine/Proton prefixes.
+egui = { version = "0.37", features = ["default_fonts", "monochrome_emoji_fonts"] }
 egui-winit = "0.37"
 winit = "0.30"
 softbuffer = "0.4"

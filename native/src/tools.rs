@@ -46,13 +46,28 @@ fn registry_dir() -> Option<PathBuf> {
     None
 }
 
+/// Proton/Protontricks provide the Steam library path even when the Wine
+/// registry's install path is stale. Z: is Wine's host filesystem mapping.
+fn steam_dir() -> Option<PathBuf> {
+    ["STEAM_COMPAT_INSTALL_PATH", "STEAM_APP_PATH"].into_iter().find_map(|name| {
+        let path = std::env::var(name).ok()?;
+        let path = if path.starts_with('/') { format!("Z:{}", path.replace('/', "\\")) } else { path };
+        let path = PathBuf::from(path);
+        path.join("bf3.exe").is_file().then_some(path)
+    })
+}
+
+fn detected_dir() -> Option<PathBuf> {
+    registry_dir().or_else(steam_dir)
+}
+
 /// The game folder: the one the user picked (must contain bf3.exe), else the registry's.
 fn game_dir(custom: &Option<String>) -> Result<PathBuf, String> {
     if let Some(c) = custom.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         let p = PathBuf::from(c.trim_end_matches(['\\', '/']));
         return if p.join("bf3.exe").is_file() { Ok(p) } else { Err("bf3.exe not found in that folder".into()) };
     }
-    registry_dir().ok_or_else(|| "Battlefield 3 folder not found; choose it in Settings.".into())
+    detected_dir().ok_or_else(|| "Battlefield 3 folder not found; choose it in Settings.".into())
 }
 
 /// Literal for a PowerShell single-quoted string. Rejects characters PowerShell also
@@ -167,9 +182,40 @@ fn game_running() -> bool {
 }
 
 fn file_version(path: &Path) -> Option<String> {
-    let script = format!("(Get-Item -LiteralPath {}).VersionInfo.FileVersion", ps_quote(&path.to_string_lossy()).ok()?);
-    let (code, out) = powershell(script).ok()?;
-    (code == 0 && !out.is_empty()).then(|| out.replace(", ", ".").replace(',', "."))
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+    };
+
+    // Read the executable's fixed version directly. Wine/Proton may provide only
+    // a PowerShell stub, and localized FileVersion strings are not canonical.
+    let filename: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let size = GetFileVersionInfoSizeW(filename.as_ptr(), std::ptr::null_mut());
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        if GetFileVersionInfoW(filename.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        let mut info = std::ptr::null_mut();
+        let mut len = 0;
+        if VerQueryValueW(data.as_ptr().cast(), [b'\\' as u16, 0].as_ptr(), &mut info, &mut len) == 0
+            || info.is_null()
+            || len < std::mem::size_of::<VS_FIXEDFILEINFO>() as u32
+        {
+            return None;
+        }
+        // The resource buffer is byte-aligned; avoid assuming struct alignment.
+        let version = std::ptr::read_unaligned(info.cast::<VS_FIXEDFILEINFO>());
+        if version.dwSignature != 0xFEEF04BD {
+            return None;
+        }
+        Some(format!("{}.{}.{}.{}",
+            version.dwFileVersionMS >> 16, version.dwFileVersionMS & 0xffff,
+            version.dwFileVersionLS >> 16, version.dwFileVersionLS & 0xffff))
+    }
 }
 
 /// "running" / "stopped" / "missing" for a Windows service.
@@ -285,6 +331,44 @@ fn hudfix_moves(game: &Path, punkbuster: bool) -> Option<(Vec<(PathBuf, PathBuf)
 mod tests {
     use super::*;
 
+    #[test]
+    fn hudfix_release_page_resolves_official_assets_without_api_metadata() {
+        let release = hudfix_from_release_page("https://github.com/Bartis1313/bf3-hudfix/releases/tag/final").unwrap();
+        assert_eq!(release["tag"], "final");
+        assert_eq!(release["url"], "https://github.com/Bartis1313/bf3-hudfix/releases/download/final/Engine.BuildInfo_Win32_Retail_dll.dll");
+        assert_eq!(release["origUrl"], "https://github.com/Bartis1313/bf3-hudfix/releases/download/final/Engine_BuildInfo_orig.dll");
+        assert!(release["updated"].is_null());
+    }
+
+    #[test]
+    fn hudfix_release_page_rejects_unresolved_or_unrelated_urls() {
+        for page in [
+            "https://github.com/Bartis1313/bf3-hudfix/releases/latest",
+            "https://github.com/Bartis1313/bf3-hudfix/releases/tag/",
+            "https://example.com/Bartis1313/bf3-hudfix/releases/tag/final",
+            "https://github.com/another/project/releases/tag/final",
+            "https://github.com/Bartis1313/bf3-hudfix/releases/tag/final?other=1",
+        ] {
+            assert!(hudfix_from_release_page(page).is_err(), "{page}");
+        }
+    }
+
+    #[test]
+    fn reads_fixed_version_without_powershell() {
+        let system = std::env::var_os("WINDIR").expect("Windows directory");
+        let version = file_version(&PathBuf::from(system).join("System32").join("kernel32.dll"))
+            .expect("kernel32.dll has a fixed version resource");
+        let parts: Vec<_> = version.split('.').collect();
+        assert_eq!(parts.len(), 4);
+        assert!(parts.iter().all(|part| part.parse::<u16>().is_ok()));
+    }
+
+    #[test]
+    fn missing_executable_has_no_version() {
+        let path = std::env::temp_dir().join(format!("bl-version-missing-{}.exe", std::process::id()));
+        assert_eq!(file_version(&path), None);
+    }
+
     fn apply(game: &Path, pb: bool) -> Option<&'static str> {
         let (moves, note) = hudfix_moves(game, pb)?;
         for (a, b) in moves {
@@ -339,7 +423,7 @@ fn download(http: &Http, url: &str, max: usize) -> Result<Vec<u8>, String> {
 
 /// Game folder, version and the state of hudfix and PunkBuster.
 pub fn game_tools_status(dir: Option<String>) -> Result<Value, String> {
-    let detected = registry_dir().map(|p| p.to_string_lossy().into_owned());
+    let detected = detected_dir().map(|p| p.to_string_lossy().into_owned());
     let game = match game_dir(&dir) {
         Ok(g) => g,
         Err(e) => return Ok(json!({ "found": false, "error": e, "detected": detected })),
@@ -381,8 +465,22 @@ pub fn hudfix_latest(http: &Http) -> Result<Value, String> {
     let url = format!("https://api.github.com/repos/{HUDFIX_REPO}/releases/latest");
     let r = http.get(&url).header("Accept", "application/vnd.github+json").send()
         .map_err(|e| format!("Couldn't reach GitHub: {e}"))?;
+    if matches!(r.status().as_u16(), 403 | 429) {
+        let status = r.status();
+        let limited = r.headers().get("x-ratelimit-remaining").is_some_and(|v| v == "0");
+        let reason = format!("GitHub API returned {status}{}", if limited { " (rate limit reached)" } else { "" });
+        // Public release downloads do not require the REST API. Resolve the
+        // current tag via GitHub's redirect instead of retrying a limited API.
+        let page = http.get(format!("https://github.com/{HUDFIX_REPO}/releases/latest"))
+            .send().map_err(|e| format!("{reason}; couldn't reach the release page: {e}"))?;
+        if !page.status().is_success() {
+            return Err(format!("{reason}; release page returned {}", page.status()));
+        }
+        return hudfix_from_release_page(page.url().as_str())
+            .map_err(|e| format!("{reason}; {e}"));
+    }
     if !r.status().is_success() {
-        return Err(format!("GitHub returned {}", r.status()));
+        return Err(format!("GitHub API returned {}", r.status()));
     }
     let rel: Value = r.json().map_err(|e| format!("Couldn't read GitHub's reply: {e}"))?;
     let prefix = format!("https://github.com/{HUDFIX_REPO}/releases/download/");
@@ -400,6 +498,28 @@ pub fn hudfix_latest(http: &Http) -> Result<Value, String> {
         "url": dll,
         "origUrl": asset(HUDFIX_ORIG).map(|a| a.0),
         "page": rel["html_url"],
+    }))
+}
+
+/// Build the known asset URLs only after GitHub resolved the latest release.
+/// The website doesn't supply asset timestamps; keep them unknown rather than
+/// recording a made-up publication date. Update checks can still compare tags.
+fn hudfix_from_release_page(page: &str) -> Result<Value, String> {
+    let url = reqwest::Url::parse(page).map_err(|e| format!("Invalid release page: {e}"))?;
+    let prefix = format!("/{HUDFIX_REPO}/releases/tag/");
+    let tag = url.path().strip_prefix(&prefix).filter(|s| !s.is_empty())
+        .ok_or("GitHub didn't resolve the latest HUD fix release")?;
+    if url.origin().ascii_serialization() != "https://github.com" || url.query().is_some() || url.fragment().is_some() {
+        return Err("Unexpected HUD fix release page".into());
+    }
+    let asset = |name: &str| format!("https://github.com/{HUDFIX_REPO}/releases/download/{tag}/{name}");
+    Ok(json!({
+        "tag": tag,
+        "published": null,
+        "updated": null,
+        "url": asset(HUDFIX_DLL),
+        "origUrl": asset(HUDFIX_ORIG),
+        "page": url.as_str(),
     }))
 }
 

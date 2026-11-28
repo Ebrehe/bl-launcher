@@ -310,7 +310,11 @@ impl Page {
                 let suspended = h["suspended"].as_bool() == Some(true);
                 let lat = latest.as_ref().and_then(|l| l.as_ref().ok());
                 let release_updated = h["release"]["updated"].as_str();
-                let outdated = installed && lat.is_some_and(|l| release_updated.is_some_and(|u| l["updated"].as_str().is_some_and(|x| x != u)));
+                let outdated = installed && lat.is_some_and(|l| {
+                    let changed_tag = h["release"]["tag"].as_str().zip(l["tag"].as_str()).is_some_and(|(a, b)| a != b);
+                    let changed_asset = l["updated"].as_str().is_some_and(|latest| release_updated != Some(latest));
+                    changed_tag || changed_asset
+                });
                 let unknown = installed && h["release"].is_null();
                 let supported = info.as_ref().is_some_and(|i| i["supported"].as_bool() == Some(true));
                 let pill = if !found {
@@ -329,7 +333,10 @@ impl Page {
                     ui.label(RichText::new("The game doesn't start on PunkBuster servers with this mod, so the launcher turns it off when you join one and back on for servers without PunkBuster.").color(DIM).size(12.0));
                     let mut line = "Mod by Bartis1313 · github.com/Bartis1313/bf3-hudfix".to_string();
                     if let Some(l) = lat {
-                        line += &format!(" · latest release \"{}\", {}", l["tag"].as_str().unwrap_or("?"), short_date(l["updated"].as_str().or(l["published"].as_str()).unwrap_or("")));
+                        line += &format!(" · latest release \"{}\"", l["tag"].as_str().unwrap_or("?"));
+                        if let Some(date) = l["updated"].as_str().or(l["published"].as_str()) {
+                            line += &format!(", {}", short_date(date));
+                        }
                     }
                     if let (true, Some(u)) = (installed, release_updated) {
                         line += &format!(" · installed {}", short_date(u));

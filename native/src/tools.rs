@@ -364,6 +364,8 @@ mod tests {
         ] {
             assert!(hudfix_from_release_page(page).is_err(), "{page}");
         }
+        assert_eq!(github_release_tag("Ebrehe/bl-launcher", "https://github.com/Ebrehe/bl-launcher/releases/tag/v0.1.3").unwrap(), "v0.1.3");
+        assert!(github_release_tag("Ebrehe/bl-launcher", "https://github.com/Ebrehe/bl-launcher/releases").is_err());
     }
 
     #[test]
@@ -518,13 +520,7 @@ pub fn hudfix_latest(http: &Http) -> Result<Value, String> {
 /// The website doesn't supply asset timestamps; keep them unknown rather than
 /// recording a made-up publication date. Update checks can still compare tags.
 fn hudfix_from_release_page(page: &str) -> Result<Value, String> {
-    let url = reqwest::Url::parse(page).map_err(|e| format!("Invalid release page: {e}"))?;
-    let prefix = format!("/{HUDFIX_REPO}/releases/tag/");
-    let tag = url.path().strip_prefix(&prefix).filter(|s| !s.is_empty())
-        .ok_or("GitHub didn't resolve the latest HUD fix release")?;
-    if url.origin().ascii_serialization() != "https://github.com" || url.query().is_some() || url.fragment().is_some() {
-        return Err("Unexpected HUD fix release page".into());
-    }
+    let tag = github_release_tag(HUDFIX_REPO, page)?;
     let asset = |name: &str| format!("https://github.com/{HUDFIX_REPO}/releases/download/{tag}/{name}");
     Ok(json!({
         "tag": tag,
@@ -532,8 +528,21 @@ fn hudfix_from_release_page(page: &str) -> Result<Value, String> {
         "updated": null,
         "url": asset(HUDFIX_DLL),
         "origUrl": asset(HUDFIX_ORIG),
-        "page": url.as_str(),
+        "page": page,
     }))
+}
+
+/// The tag of a resolved release page, `https://github.com/<repo>/releases/tag/<tag>` (where
+/// `/releases/latest` redirects). Public releases can be found this way without the REST API.
+pub fn github_release_tag(repo: &str, page: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(page).map_err(|e| format!("Invalid release page: {e}"))?;
+    let prefix = format!("/{repo}/releases/tag/");
+    let tag = url.path().strip_prefix(&prefix).filter(|s| !s.is_empty())
+        .ok_or("GitHub didn't resolve the latest release")?;
+    if url.origin().ascii_serialization() != "https://github.com" || url.query().is_some() || url.fragment().is_some() {
+        return Err("Unexpected release page".into());
+    }
+    Ok(tag.to_string())
 }
 
 /// Installs or updates hudfix from the latest GitHub release.

@@ -47,16 +47,29 @@ pub fn newer(remote: &str, local: &str) -> bool {
     a > b
 }
 
-/// The latest published release, if it is newer than this build.
+/// The latest published release, if it is newer than this build. Without signing in, GitHub's
+/// API answers 60 requests an hour per address (shared by everyone behind a VPN or NAT); when it
+/// refuses (403/429), the release page still names the latest tag.
 pub fn check() -> Result<Option<Release>, String> {
-    let v: Value = http(Some(Duration::from_secs(20)))?
+    let http = http(Some(Duration::from_secs(20)))?;
+    let r = http
         .get(format!("https://api.github.com/repos/{REPO}/releases/latest"))
         .header("Accept", "application/vnd.github+json")
         .send()
-        .map_err(|e| format!("Couldn't reach GitHub: {e}"))?
-        .json()
-        .map_err(|e| format!("Couldn't read GitHub's reply: {e}"))?;
-    let tag = v["tag_name"].as_str().ok_or("No release published yet")?;
+        .map_err(|e| format!("Couldn't reach GitHub: {e}"))?;
+    let status = r.status();
+    match status.as_u16() {
+        403 | 429 => {
+            let limited = r.headers().get("x-ratelimit-remaining").is_some_and(|v| v == "0");
+            let reason = format!("GitHub API returned {status}{}", if limited { " (rate limit reached)" } else { "" });
+            return from_release_page(&http).map_err(|e| format!("{reason}; {e}"));
+        }
+        404 => return Err("No release published yet".into()),
+        _ if !status.is_success() => return Err(format!("GitHub API returned {status}")),
+        _ => {}
+    }
+    let v: Value = r.json().map_err(|e| format!("Couldn't read GitHub's reply: {e}"))?;
+    let tag = v["tag_name"].as_str().ok_or("GitHub's reply names no release")?;
     if !newer(tag, VERSION) {
         return Ok(None);
     }
@@ -73,6 +86,31 @@ pub fn check() -> Result<Option<Release>, String> {
         size: asset["size"].as_u64().unwrap_or(0),
         digest: asset["digest"].as_str().map(String::from),
         page: v["html_url"].as_str().unwrap_or("").to_string(),
+    }))
+}
+
+/// The latest release from github.com's page instead of the API: `/releases/latest` redirects
+/// to the release's tag, and the asset has a fixed address under it. Notes, size and checksum
+/// are unknown there: download() checks the exe against the length GitHub sends.
+fn from_release_page(http: &reqwest::blocking::Client) -> Result<Option<Release>, String> {
+    let page = http
+        .get(format!("https://github.com/{REPO}/releases/latest"))
+        .send()
+        .map_err(|e| format!("couldn't reach the release page: {e}"))?;
+    if !page.status().is_success() {
+        return Err(format!("release page returned {}", page.status()));
+    }
+    let tag = crate::tools::github_release_tag(REPO, page.url().as_str())?;
+    if !newer(&tag, VERSION) {
+        return Ok(None);
+    }
+    Ok(Some(Release {
+        version: tag.trim_start_matches('v').to_string(),
+        notes: String::new(),
+        url: format!("https://github.com/{REPO}/releases/download/{tag}/{ASSET}"),
+        size: 0,
+        digest: None,
+        page: page.url().to_string(),
     }))
 }
 
@@ -99,6 +137,8 @@ pub fn download(r: &Release, mut progress: impl FnMut(u64, u64)) -> Result<PathB
         return Err(format!("Download failed: {}", resp.status()));
     }
     let total = resp.content_length().unwrap_or(r.size);
+    // Without the API's size (found through the release page), the length GitHub sends.
+    let expected = if r.size > 0 { r.size } else { resp.content_length().unwrap_or(0) };
     let mut data = Vec::with_capacity(total as usize);
     let mut buf = vec![0u8; 256 * 1024];
     loop {
@@ -112,7 +152,7 @@ pub fn download(r: &Release, mut progress: impl FnMut(u64, u64)) -> Result<PathB
             return Err("The download is unexpectedly large".into());
         }
     }
-    if !data.starts_with(b"MZ") || (r.size > 0 && data.len() as u64 != r.size) {
+    if !data.starts_with(b"MZ") || (expected > 0 && data.len() as u64 != expected) {
         return Err("The downloaded file isn't the launcher (wrong size or not an exe)".into());
     }
     if let Some(d) = &r.digest {

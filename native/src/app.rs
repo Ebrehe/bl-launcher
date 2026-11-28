@@ -241,7 +241,7 @@ impl App {
             let mut result = session::load_cookies()
                 .ok_or_else(|| "Not signed in".to_string())
                 .and_then(|c| session::check(&http, &c));
-            if result.is_err() && silent_login && run_login(true) {
+            if result.is_err() && silent_login && run_login(true).is_ok() {
                 result = session::load_cookies()
                     .ok_or_else(|| "Not signed in".to_string())
                     .and_then(|c| session::check(&http, &c));
@@ -260,10 +260,10 @@ impl App {
         let me = self.auth.clone();
         let ctx3 = ctx.clone();
         std::thread::spawn(move || {
-            let ok = run_login(false);
+            let result = run_login(false);
             ctx2.request_repaint();
-            if !ok {
-                *me.lock().unwrap() = Auth::SignedOut("Sign-in cancelled".into());
+            if let Err(error) = result {
+                *me.lock().unwrap() = Auth::SignedOut(error);
                 ctx3.request_repaint();
                 return;
             }
@@ -969,16 +969,15 @@ fn progress(shared: Arc<Mutex<Shared>>, ctx: egui::Context, name: String, gen: u
 }
 
 /// Runs the sign-in window (this exe with --login) and waits for it.
-fn run_login(silent: bool) -> bool {
-    let Ok(me) = std::env::current_exe() else {
-        return false;
-    };
+fn run_login(silent: bool) -> Result<(), String> {
+    let me = std::env::current_exe().map_err(|e| format!("Couldn't locate the sign-in executable: {e}"))?;
     let mut cmd = std::process::Command::new(me);
     cmd.arg("--login");
     if silent {
         cmd.arg("--silent");
     }
-    cmd.status().map(|s| s.success()).unwrap_or(false)
+    let status = cmd.status().map_err(|e| format!("Couldn't start sign-in: {e}"))?;
+    if status.success() { Ok(()) } else { Err(crate::login::failure_message(status.code())) }
 }
 
 fn setup_style(ctx: &egui::Context) {

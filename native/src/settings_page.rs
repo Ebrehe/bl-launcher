@@ -56,9 +56,10 @@ fn set_hudfix_pb_off(on: bool) {
     let _ = std::fs::write(settings_file(), v.to_string());
 }
 
-/// Start the EA app (and Steam for the Steam copy) when the launcher opens (default on).
+/// Start the EA app (and Steam for the Steam copy) when the launcher opens. Default on, but off
+/// under Wine/Proton (docs/linux.md: the EA app is started by Steam's session or the helper).
 pub fn start_clients() -> bool {
-    read_settings()["startClients"].as_bool().unwrap_or(true)
+    read_settings()["startClients"].as_bool().unwrap_or_else(|| !crate::wine::active())
 }
 
 fn set_start_clients(on: bool) {
@@ -294,7 +295,7 @@ impl Page {
                 });
 
                 // ---- start the EA app / Steam
-                let steam_copy = found && info.as_ref().and_then(|i| i["dir"].as_str()).is_some_and(|d| d.to_ascii_lowercase().contains(r"\steamapps\common\"));
+                let steam_copy = found && !crate::wine::active() && info.as_ref().and_then(|i| i["dir"].as_str()).is_some_and(|d| d.to_ascii_lowercase().contains(r"\steamapps\common\"));
                 let mut on = start_clients();
                 section(ui, "On start", Some(if on { ("On", GOOD) } else { ("Off", DIM) }), |ui| {
                     let what = if steam_copy { "Start Steam and the EA app when BL Launcher opens" } else { "Start the EA app when BL Launcher opens" };

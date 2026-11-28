@@ -793,15 +793,19 @@ pub fn steam_install(dir: &Option<String>) -> bool {
 
 /// At launcher start: the EA app, and Steam first for the Steam copy (the EA app starts that
 /// one through Steam), both in the background so the first join doesn't wait for them.
+/// Under Wine, Steam is the Linux client (the prefix's steam.exe is Proton's helper), so only
+/// the EA app is started, with EADesktop.exe directly (as join.rs does there).
 pub fn start_clients(dir: Option<String>) {
     use crate::join::process_running;
-    if steam_install(&dir) && !process_running("steam.exe") {
+    let wine = crate::wine::active();
+    if !wine && steam_install(&dir) && !process_running("steam.exe") {
         if let Some(steam) = crate::steam::steam_exe() {
             let _ = Command::new(steam).arg("-silent").spawn();
         }
     }
     if !process_running("EADesktop.exe") {
-        if let Some(ea) = ea_launcher_path() {
+        let ea = if wine { ea_desktop_path().or_else(ea_launcher_path) } else { ea_launcher_path() };
+        if let Some(ea) = ea {
             let _ = Command::new(ea).arg("--silent").spawn();
         }
     }

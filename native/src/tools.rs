@@ -46,13 +46,28 @@ fn registry_dir() -> Option<PathBuf> {
     None
 }
 
+/// Proton/Protontricks provide the Steam library path even when the Wine
+/// registry's install path is stale. Z: is Wine's host filesystem mapping.
+fn steam_dir() -> Option<PathBuf> {
+    ["STEAM_COMPAT_INSTALL_PATH", "STEAM_APP_PATH"].into_iter().find_map(|name| {
+        let path = std::env::var(name).ok()?;
+        let path = if path.starts_with('/') { format!("Z:{}", path.replace('/', "\\")) } else { path };
+        let path = PathBuf::from(path);
+        path.join("bf3.exe").is_file().then_some(path)
+    })
+}
+
+fn detected_dir() -> Option<PathBuf> {
+    registry_dir().or_else(steam_dir)
+}
+
 /// The game folder: the one the user picked (must contain bf3.exe), else the registry's.
 fn game_dir(custom: &Option<String>) -> Result<PathBuf, String> {
     if let Some(c) = custom.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
         let p = PathBuf::from(c.trim_end_matches(['\\', '/']));
         return if p.join("bf3.exe").is_file() { Ok(p) } else { Err("bf3.exe not found in that folder".into()) };
     }
-    registry_dir().ok_or_else(|| "Battlefield 3 folder not found; choose it in Settings.".into())
+    detected_dir().ok_or_else(|| "Battlefield 3 folder not found; choose it in Settings.".into())
 }
 
 /// Literal for a PowerShell single-quoted string. Rejects characters PowerShell also
@@ -408,7 +423,7 @@ fn download(http: &Http, url: &str, max: usize) -> Result<Vec<u8>, String> {
 
 /// Game folder, version and the state of hudfix and PunkBuster.
 pub fn game_tools_status(dir: Option<String>) -> Result<Value, String> {
-    let detected = registry_dir().map(|p| p.to_string_lossy().into_owned());
+    let detected = detected_dir().map(|p| p.to_string_lossy().into_owned());
     let game = match game_dir(&dir) {
         Ok(g) => g,
         Err(e) => return Ok(json!({ "found": false, "error": e, "detected": detected })),
@@ -486,6 +501,9 @@ pub fn hudfix_latest(http: &Http) -> Result<Value, String> {
     }))
 }
 
+/// Build the known asset URLs only after GitHub resolved the latest release.
+/// The website doesn't supply asset timestamps; keep them unknown rather than
+/// recording a made-up publication date. Update checks can still compare tags.
 fn hudfix_from_release_page(page: &str) -> Result<Value, String> {
     let url = reqwest::Url::parse(page).map_err(|e| format!("Invalid release page: {e}"))?;
     let prefix = format!("/{HUDFIX_REPO}/releases/tag/");

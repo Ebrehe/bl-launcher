@@ -1,5 +1,6 @@
 # build output
 node_modules/
+__pycache__/
 target/
 src-tauri/gen/
 

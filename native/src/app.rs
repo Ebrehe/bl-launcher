@@ -1669,7 +1669,7 @@ impl crate::window::App for App {
                             let n = lv["players"].as_array().map_or(0, |a| a.len());
                             ui.label(RichText::new(format!("PLAYERS ({n})")).strong().size(12.0).color(ACCENT))
                                 .on_hover_text("Live scores from bflist.io, refreshed every 30 seconds");
-                            crate::vu_list::scoreboard(ui, lv, "bf3", |ui, p| {
+                            crate::vu_list::scoreboard(ui, lv, "bf3", false, |ui, p| {
                                 let name = p["name"].as_str().unwrap_or("—");
                                 let line = roster.iter().find(|r| r.name.eq_ignore_ascii_case(name) && !r.persona_id.is_empty());
                                 let text = match line {

@@ -128,9 +128,27 @@ pub fn round_info(ui: &mut egui::Ui, server: &Value) {
     }
 }
 
+/// A VU bot (fun-bots and the like): bots have no ping, bflist reports 65535 for them (as for a
+/// player still loading, for a moment). Venice Unleashed's own browser doesn't count them.
+pub fn is_bot(p: &Value) -> bool {
+    p["ping"].as_i64().map_or(true, |x| !(0..65535).contains(&x))
+}
+
+/// (people, bots) on a VU server; without a player list, numPlayers people.
+fn counts(s: &Value) -> (u64, u64) {
+    match s["players"].as_array() {
+        Some(ps) if !ps.is_empty() => {
+            let bots = ps.iter().filter(|p| is_bot(p)).count() as u64;
+            (ps.len() as u64 - bots, bots)
+        }
+        _ => (num(s, "numPlayers"), 0),
+    }
+}
+
 /// A bflist server's players, team by team (score, K/D, ping), best score first; `name`
-/// draws the name cell (the server list makes it a link to the soldier).
-pub fn scoreboard(ui: &mut egui::Ui, server: &Value, salt: &str, mut name: impl FnMut(&mut egui::Ui, &Value)) {
+/// draws the name cell (the server list makes it a link to the soldier). With `bots` (VU),
+/// players without a ping are counted and marked as bots.
+pub fn scoreboard(ui: &mut egui::Ui, server: &Value, salt: &str, bots: bool, mut name: impl FnMut(&mut egui::Ui, &Value)) {
     let players = server["players"].as_array().cloned().unwrap_or_default();
     if players.is_empty() {
         return;
@@ -149,7 +167,13 @@ pub fn scoreboard(ui: &mut egui::Ui, server: &Value, salt: &str, mut name: impl 
             0 => "Joining".to_string(),
             _ => format!("Team {t}{}", tickets.map(|x| format!(" · {} tickets", x.round())).unwrap_or_default()),
         };
-        ui.label(RichText::new(format!("{title} ({})", ps.len())).strong().size(12.0).color(ACCENT));
+        let nbots = if bots { ps.iter().filter(|p| is_bot(p)).count() } else { 0 };
+        let count = match nbots {
+            0 => ps.len().to_string(),
+            b if b == ps.len() => format!("{b} bots"),
+            b => format!("{} + {b} bots", ps.len() - b),
+        };
+        ui.label(RichText::new(format!("{title} ({count})")).strong().size(12.0).color(ACCENT));
         egui::Grid::new((salt, "team", t)).num_columns(4).spacing([10.0, 2.0]).striped(true).show(ui, |ui| {
             for h in ["", "SCORE", "K / D", "PING"] {
                 ui.label(RichText::new(h).size(10.0).color(DIM));
@@ -164,7 +188,11 @@ pub fn scoreboard(ui: &mut egui::Ui, server: &Value, salt: &str, mut name: impl 
                 ui.label(p["score"].as_i64().unwrap_or(0).to_string());
                 ui.label(format!("{} / {}", p["kills"].as_i64().unwrap_or(0), p["deaths"].as_i64().unwrap_or(0)));
                 // 65535: no ping (bots, or players still loading).
-                let ping = p["ping"].as_i64().filter(|x| (0..65535).contains(x)).map(|x| x.to_string()).unwrap_or_else(|| "—".into());
+                let ping = match p["ping"].as_i64().filter(|x| (0..65535).contains(x)) {
+                    Some(x) => x.to_string(),
+                    None if bots => "bot".into(),
+                    None => "—".into(),
+                };
                 ui.label(RichText::new(ping).color(DIM));
                 ui.end_row();
             }
@@ -258,7 +286,7 @@ impl List {
         let q = search.trim().to_lowercase();
         let mut list: Vec<&Value> = servers
             .iter()
-            .filter(|s| !self.hide_empty || num(s, "numPlayers") > 0)
+            .filter(|s| !self.hide_empty || counts(s).0 > 0)
             .filter(|s| q.is_empty() || [str_of(s, "name").to_string(), map_label(s), mode_name(str_of(s, "gameType"))].iter().any(|t| t.to_lowercase().contains(&q)))
             .collect();
         let (key, asc) = self.sort;
@@ -267,7 +295,7 @@ impl List {
             let o = match key {
                 Key::Name => str_of(a, "name").to_lowercase().cmp(&str_of(b, "name").to_lowercase()),
                 Key::Map => map_label(a).cmp(&map_label(b)),
-                Key::Players => num(a, "numPlayers").cmp(&num(b, "numPlayers")),
+                Key::Players => counts(a).cmp(&counts(b)),
                 Key::Ping => match (ping_of(a), ping_of(b)) {
                     (Some(x), Some(y)) => x.cmp(&y),
                     (Some(_), None) => return Ordering::Less,
@@ -298,8 +326,8 @@ impl List {
                     ui.add_space(6.0);
                     ui.label(RichText::new(str_of(s, "name")).strong().size(16.0));
                     ui.label(RichText::new(format!("{} · {}", map_label(s), mode_name(str_of(s, "gameType")))).color(DIM));
-                    let (n, max) = (num(s, "numPlayers"), num(s, "maxPlayers"));
-                    let mut facts = vec![format!("{n} / {max} players")];
+                    let ((n, nbots), max) = (counts(s), num(s, "maxPlayers"));
+                    let mut facts = vec![format!("{n} / {max} players{}", if nbots > 0 { format!(" + {nbots} bots") } else { String::new() })];
                     if let Some(ms) = ping_of(s) {
                         facts.push(format!("{ms} ms"));
                     }
@@ -335,8 +363,9 @@ impl List {
                     }
 
                     ui.add_space(10.0);
-                    scoreboard(ui, s, "vu", |ui, p| {
-                        ui.add(egui::Label::new(str_of(p, "name")).truncate());
+                    scoreboard(ui, s, "vu", true, |ui, p| {
+                        let text = RichText::new(str_of(p, "name"));
+                        ui.add(egui::Label::new(if is_bot(p) { text.color(DIM) } else { text }).truncate());
                     });
                 });
             });
@@ -350,10 +379,11 @@ impl List {
                 tabs(ui);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !servers.is_empty() {
-                        let total: u64 = servers.iter().map(|s| num(s, "numPlayers")).sum();
-                        ui.label(RichText::new(format!("Showing {} of {} servers · {total} players online", list.len(), servers.len())).color(DIM).size(12.0));
+                        let total: u64 = servers.iter().map(|s| counts(s).0).sum();
+                        ui.label(RichText::new(format!("Showing {} of {} servers · {total} players online", list.len(), servers.len())).color(DIM).size(12.0))
+                            .on_hover_text("People only: bots aren't counted");
                     }
-                    ui.checkbox(&mut self.hide_empty, "Hide empty");
+                    ui.checkbox(&mut self.hide_empty, "Hide empty").on_hover_text("Hide servers without people (bots only, or nobody)");
                 });
             });
             ui.label(RichText::new("Community servers running Venice Unleashed, from bflist.io (some servers can't be reached by it and are missing). Joining opens Venice Unleashed, not Battlelog.").color(DIM).size(11.0));
@@ -378,7 +408,7 @@ impl List {
                 .column(Column::exact(56.0))
                 .column(Column::remainder().at_least(120.0).clip(true))
                 .column(Column::exact(180.0).clip(true))
-                .column(Column::exact(100.0))
+                .column(Column::exact(130.0))
                 .column(Column::exact(58.0))
                 .header(22.0, |mut h| {
                     for (t, k) in [("", None), ("SERVER", Some(Key::Name)), ("MAP / MODE", Some(Key::Map)), ("PLAYERS", Some(Key::Players)), ("PING", Some(Key::Ping))] {
@@ -430,14 +460,22 @@ impl List {
                             });
                         });
                         row.col(|ui| {
-                            let (n, max) = (num(s, "numPlayers"), num(s, "maxPlayers"));
+                            let ((n, nbots), max) = (counts(s), num(s, "maxPlayers"));
                             ui.vertical(|ui| {
-                                let full = max > 0 && n >= max;
-                                ui.label(RichText::new(format!("{n} / {max}")).color(if full { ACCENT } else { Color32::WHITE }));
+                                ui.horizontal(|ui| {
+                                    let full = max > 0 && n >= max;
+                                    ui.label(RichText::new(format!("{n} / {max}")).color(if full { ACCENT } else { Color32::WHITE }));
+                                    if nbots > 0 {
+                                        ui.label(RichText::new(format!("+{nbots} bots")).size(11.0).color(DIM)).on_hover_text("Bots aren't counted as players");
+                                    }
+                                });
+                                // People in orange, bots in grey after them.
                                 let (rect, _) = ui.allocate_exact_size(egui::vec2(80.0, 3.0), egui::Sense::hover());
                                 ui.painter().rect_filled(rect, 1.5, Color32::from_gray(45));
-                                let w = if max > 0 { (n as f32 / max as f32).min(1.0) } else { 0.0 };
-                                ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * w, 3.0)), 1.5, ACCENT);
+                                let part = |x: u64| if max > 0 { (x as f32 / max as f32).min(1.0) * rect.width() } else { 0.0 };
+                                let (wp, wb) = (part(n), part(n + nbots) - part(n));
+                                ui.painter().rect_filled(egui::Rect::from_min_size(rect.min + egui::vec2(wp, 0.0), egui::vec2(wb, 3.0)), 1.5, Color32::from_gray(110));
+                                ui.painter().rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(wp, 3.0)), 1.5, ACCENT);
                             });
                         });
                         row.col(|ui| match pings.get(str_of(s, "ip")) {
@@ -480,5 +518,24 @@ impl List {
         if let Some((g, name, pw)) = join {
             self.join(ctx, g, name, pw);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bots_are_not_players() {
+        // Shaped like bflist's VU data: one person among fun-bots (ping 65535, names vary).
+        let mut players = vec![json!({ "name": "player", "team": 1, "ping": 87 })];
+        players.extend((0..23).map(|i| json!({ "name": format!("BOT_{i}"), "team": 2, "ping": 65535 })));
+        players.push(json!({ "name": "NoPrefixBot", "team": 1, "ping": 65535 }));
+        let s = json!({ "numPlayers": 25, "maxPlayers": 48, "players": players });
+        assert_eq!(counts(&s), (1, 24));
+        assert!(is_bot(&json!({ "ping": 65535 })) && is_bot(&json!({})) && !is_bot(&json!({ "ping": 0 })));
+        // No player list: numPlayers people.
+        assert_eq!(counts(&json!({ "numPlayers": 5, "players": [] })), (5, 0));
     }
 }

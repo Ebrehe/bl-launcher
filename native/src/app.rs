@@ -449,8 +449,9 @@ impl App {
         };
         std::thread::spawn(move || {
             let http = session::http();
-            // hudfix keeps the game from starting on PunkBuster servers: set it aside first.
-            match crate::tools::hudfix_for_server(&http, &guid, &crate::settings_page::custom_dir()) {
+            // hudfix keeps the game from starting on PunkBuster servers: set it aside first
+            // (unless turned off in Settings).
+            match crate::tools::hudfix_for_server(&http, &guid, &crate::settings_page::custom_dir(), crate::settings_page::hudfix_pb_off()) {
                 Ok(Some(note)) => shared.lock().unwrap().status = Some((note, Color32::WHITE)),
                 Ok(None) => {}
                 Err(e) => shared.lock().unwrap().status = Some((e, BAD)),

@@ -40,6 +40,22 @@ fn set_custom_dir(dir: Option<&str>) {
     let _ = std::fs::write(settings_file(), v.to_string());
 }
 
+fn read_settings() -> Value {
+    std::fs::read_to_string(settings_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).filter(Value::is_object).unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// Turn HUD fix off for PunkBuster servers (default on: the game doesn't start there with it).
+pub fn hudfix_pb_off() -> bool {
+    read_settings()["hudfixPunkBusterOff"].as_bool().unwrap_or(true)
+}
+
+fn set_hudfix_pb_off(on: bool) {
+    let mut v = read_settings();
+    v["hudfixPunkBusterOff"] = Value::Bool(on);
+    let _ = std::fs::create_dir_all(session::data_dir());
+    let _ = std::fs::write(settings_file(), v.to_string());
+}
+
 fn images_dir() -> std::path::PathBuf {
     session::data_dir().join("images")
 }
@@ -331,7 +347,18 @@ impl Page {
                 };
                 section(ui, "HUD fix", Some(pill), |ui| {
                     ui.label("Scales the in-game HUD to your resolution (BF3 draws it at 720p) and adds size, opacity and colour options for each HUD element, plus sight, FOV and colour-grading options. Its options are in the game under Options → Gameplay (HUD, AIM, TAGS, VEHICLE pages).");
-                    ui.label(RichText::new("The game doesn't start on PunkBuster servers with this mod, so the launcher turns it off when you join one and back on for servers without PunkBuster.").color(DIM).size(12.0));
+                    let mut pb_off = hudfix_pb_off();
+                    if ui.checkbox(&mut pb_off, "Turn it off for PunkBuster servers").changed() {
+                        set_hudfix_pb_off(pb_off);
+                        if !pb_off && suspended {
+                            self.run(ctx, "hud-pb", || tools::hudfix_resume(custom_dir()).map(|_| "HUD fix turned back on".into()));
+                        }
+                    }
+                    ui.label(RichText::new(if pb_off {
+                        "The game doesn't start on PunkBuster servers with this mod, so the launcher turns it off when you join one and back on for servers without PunkBuster."
+                    } else {
+                        "The mod stays on everywhere. Battlefield 3 may not start when you join a PunkBuster server."
+                    }).color(DIM).size(12.0));
                     let mut line = "Mod by Bartis1313 · github.com/Bartis1313/bf3-hudfix".to_string();
                     if let Some(l) = lat {
                         line += &format!(" · latest release \"{}\"", l["tag"].as_str().unwrap_or("?"));

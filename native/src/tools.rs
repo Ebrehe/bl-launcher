@@ -287,7 +287,8 @@ fn rename_all(moves: &[(PathBuf, PathBuf)]) -> Result<(), String> {
 /// is set aside for those and put back for servers without PunkBuster. Returns a note for
 /// the status bar when something changed. Nothing happens while the game is running (the
 /// files are in use and the running game keeps what it loaded).
-pub fn hudfix_for_server(http: &Http, guid: &str, dir: &Option<String>) -> Result<Option<String>, String> {
+/// With `pb_off` false (Settings) the mod is never set aside, and put back if it was.
+pub fn hudfix_for_server(http: &Http, guid: &str, dir: &Option<String>, pb_off: bool) -> Result<Option<String>, String> {
     if guid.is_empty() || guid.len() > 64 || !guid.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
         return Ok(None);
     }
@@ -296,7 +297,7 @@ pub fn hudfix_for_server(http: &Http, guid: &str, dir: &Option<String>) -> Resul
         return Ok(None);
     }
     // If Battlelog can't tell, assume PunkBuster: the game then starts, just without the mod.
-    let punkbuster = http
+    let punkbuster = pb_off && http
         .get(format!("{}/bf3/servers/show/pc/{guid}/", crate::session::BASE))
         .header("X-Requested-With", "XMLHttpRequest")
         .header("X-AjaxNavigation", "1")
@@ -313,6 +314,18 @@ pub fn hudfix_for_server(http: &Http, guid: &str, dir: &Option<String>) -> Resul
         if punkbuster { format!("Couldn't turn off HUD fix for this PunkBuster server: {e}") } else { e }
     })?;
     Ok(Some(note.into()))
+}
+
+/// Puts a mod set aside for PunkBuster back (the user turned that switch off).
+pub fn hudfix_resume(dir: Option<String>) -> Result<(), String> {
+    let game = game_dir(&dir)?;
+    if game_running() {
+        return Ok(());
+    }
+    match hudfix_moves(&game, false) {
+        Some((moves, _)) => rename_all(&moves),
+        None => Ok(()),
+    }
 }
 
 /// The renames that turn hudfix off (PunkBuster server) or back on, if any are needed.

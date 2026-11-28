@@ -575,6 +575,31 @@ mod tests {
     }
 }
 
+/// Every Venice Unleashed server, from bflist.io (VU has no public list of its own).
+pub fn vu_community_servers() -> Result<Vec<Value>, String> {
+    Ok(crate::api::bflist_servers("vu")?.into_iter().filter(|s| s["guid"].as_str().is_some_and(valid_guid)).collect())
+}
+
+pub fn vu_installed() -> bool {
+    vu_dir().is_some()
+}
+
+/// Joins any Venice Unleashed server directly (VU connects through its own backend).
+pub fn vu_join_server(guid: String, password: Option<String>) -> Result<(), String> {
+    let guid = guid.replace('-', "");
+    if !valid_guid(&guid) {
+        return Err("Invalid server GUID".into());
+    }
+    let password = password.unwrap_or_default();
+    if password.len() > 32 || !password.chars().all(|c| c.is_ascii_alphanumeric() || "_-.!@#$%^&*".contains(c)) {
+        return Err("Unsupported characters in the password".into());
+    }
+    let dir = vu_dir().ok_or("Venice Unleashed isn't installed")?;
+    let url = if password.is_empty() { format!("vu://join/{guid}") } else { format!("vu://join/{guid}/{password}") };
+    Command::new(dir.join("vu.exe")).arg(url).current_dir(&dir).spawn().map_err(|e| format!("Couldn't start Venice Unleashed: {e}"))?;
+    Ok(())
+}
+
 /// Public servers of everyone using the launcher (Steam lobbies).
 pub fn vu_public_servers() -> Result<Value, String> {
     let exe = tunnel_exe().ok_or("The Steam tunnel is missing from this build")?;

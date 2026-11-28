@@ -203,6 +203,55 @@ pub fn server_detail(http: &reqwest::blocking::Client, guid: &str) -> Result<Det
     })
 }
 
+/// Every server bflist.io sees for a game ("bf3", "vu"): live players with team, score,
+/// kills, deaths and ping, which Battlelog no longer gives for BF3. bflist can't query every
+/// server, so some are missing. Pages are a ~90 s snapshot, fetched all at once
+/// (`cursor` + `after` = the last server's ip:port).
+pub fn bflist_servers(game: &str) -> Result<Vec<Value>, String> {
+    let http = reqwest::blocking::Client::builder()
+        .user_agent(format!("BL-Launcher/{}", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut out: Vec<Value> = Vec::new();
+    let mut next: Option<(String, String)> = None;
+    for _ in 0..20 {
+        let mut req = http.get(format!("https://api.bflist.io/v2/{game}/servers")).query(&[("perPage", "100")]);
+        if let Some((cursor, after)) = &next {
+            req = req.query(&[("cursor", cursor.as_str()), ("after", after.as_str())]);
+        }
+        let r = req.send().map_err(|e| format!("Couldn't reach bflist.io: {e}"))?;
+        if !r.status().is_success() {
+            return Err(format!("bflist.io answered {}", r.status()));
+        }
+        let v: Value = r.json().map_err(|e| e.to_string())?;
+        let page = v["servers"].as_array().cloned().unwrap_or_default();
+        let last = page.last().map(|s| format!("{}:{}", s["ip"].as_str().unwrap_or(""), s["port"].as_u64().unwrap_or(0)));
+        out.extend(page);
+        match (v["hasMore"].as_bool(), v["cursor"].as_str(), last) {
+            (Some(true), Some(c), Some(l)) => next = Some((c.to_string(), l)),
+            _ => break,
+        }
+    }
+    Ok(out)
+}
+
+/// Players and servers bflist.io sees for a game right now, and the share of known servers it
+/// can see (`coverage`, 0..1).
+pub fn bflist_livestats(game: &str) -> Option<(u64, u64, f64)> {
+    let v: Value = reqwest::blocking::Client::builder()
+        .user_agent(format!("BL-Launcher/{}", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .ok()?
+        .get(format!("https://api.bflist.io/v2/{game}/livestats"))
+        .send()
+        .ok()?
+        .json()
+        .ok()?;
+    Some((v["players"].as_u64()?, v["servers"].as_u64()?, v["coverage"].as_f64().unwrap_or(1.0)))
+}
+
 /// ICMP round trip in ms (None: no reply).
 pub fn ping(ip: &str) -> Option<u32> {
     let addr: std::net::IpAddr = ip.parse().ok()?;

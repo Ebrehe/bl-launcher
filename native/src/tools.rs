@@ -777,6 +777,27 @@ pub fn open_game_folder(dir: Option<String>) -> Result<(), String> {
     Command::new("explorer.exe").arg(&game).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// The game was installed through Steam: its folder is in a Steam library.
+pub fn steam_install(dir: &Option<String>) -> bool {
+    game_dir(dir).is_ok_and(|p| p.to_string_lossy().to_ascii_lowercase().contains(r"\steamapps\common\"))
+}
+
+/// At launcher start: the EA app, and Steam first for the Steam copy (the EA app starts that
+/// one through Steam), both in the background so the first join doesn't wait for them.
+pub fn start_clients(dir: Option<String>) {
+    use crate::join::process_running;
+    if steam_install(&dir) && !process_running("steam.exe") {
+        if let Some(steam) = crate::steam::steam_exe() {
+            let _ = Command::new(steam).arg("-silent").spawn();
+        }
+    }
+    if !process_running("EADesktop.exe") {
+        if let Some(ea) = ea_launcher_path() {
+            let _ = Command::new(ea).arg("--silent").spawn();
+        }
+    }
+}
+
 pub fn ea_launcher_path() -> Option<PathBuf> {
     use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
     let hklm = winreg::RegKey::predef(HKEY_LOCAL_MACHINE);

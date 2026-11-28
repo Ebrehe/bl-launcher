@@ -72,6 +72,14 @@ struct FriendsState {
     loaded_at: Option<std::time::Instant>,
 }
 
+/// Live scoreboards of BF3 servers from bflist.io (Battlelog has none for BF3), by guid.
+#[derive(Default)]
+struct Live {
+    at: Option<std::time::Instant>,
+    loading: bool,
+    servers: HashMap<String, serde_json::Value>,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum SortKey {
     Name,
@@ -86,6 +94,8 @@ enum Tab {
     All,
     Favourites,
     History,
+    /// Venice Unleashed community servers (vu_list.rs).
+    Vu,
 }
 
 pub struct App {
@@ -110,6 +120,7 @@ pub struct App {
     soldier: crate::soldier_page::Page,
     settings: crate::settings_page::Page,
     private: crate::private_page::Page,
+    vu: crate::vu_list::List,
     coop: Arc<Mutex<Option<join::CoopInfo>>>,
     coop_requested: bool,
     coop_diff: String,
@@ -121,6 +132,11 @@ pub struct App {
     ping_asked: Arc<Mutex<std::collections::HashSet<String>>>,
     /// server guid → details (None while loading)
     details: Arc<Mutex<HashMap<String, Option<Result<api::Detail, String>>>>>,
+    live: Arc<Mutex<Live>>,
+    /// The whole map rotation in the details (otherwise the current map and the next two).
+    rotation_all: bool,
+    /// Players online (bflist.io): [BF3, VU] as (players, servers, coverage).
+    online: Arc<Mutex<[Option<(u64, u64, f64)>; 2]>>,
 }
 
 impl App {
@@ -128,6 +144,9 @@ impl App {
         setup_style(ctx);
         crate::vu::set_context(ctx);
         crate::update::check_async(ctx);
+        if crate::settings_page::start_clients() {
+            std::thread::spawn(|| crate::tools::start_clients(crate::settings_page::custom_dir()));
+        }
         let app = App {
             shared: Arc::default(),
             auth: Arc::new(Mutex::new(Auth::Checking)),
@@ -147,6 +166,7 @@ impl App {
             soldier: crate::soldier_page::Page::new(),
             settings: crate::settings_page::Page::new(),
             private: crate::private_page::Page::new(),
+            vu: crate::vu_list::List::new(),
             coop: Arc::default(),
             coop_requested: false,
             coop_diff: "NORMAL".into(),
@@ -155,7 +175,27 @@ impl App {
             pings: Arc::default(),
             ping_asked: Arc::default(),
             details: Arc::default(),
+            live: Arc::default(),
+            rotation_all: false,
+            online: Arc::default(),
         };
+        {
+            // Players online, every two minutes.
+            let (online, ctx) = (app.online.clone(), ctx.clone());
+            std::thread::spawn(move || loop {
+                let got = [api::bflist_livestats("bf3"), api::bflist_livestats("vu")];
+                {
+                    let mut o = online.lock().unwrap();
+                    for (slot, g) in o.iter_mut().zip(got) {
+                        if g.is_some() {
+                            *slot = g;
+                        }
+                    }
+                }
+                ctx.request_repaint();
+                std::thread::sleep(std::time::Duration::from_secs(120));
+            });
+        }
         {
             let (regions, ctx) = (app.regions.clone(), ctx.clone());
             std::thread::spawn(move || {
@@ -169,6 +209,32 @@ impl App {
         app
     }
 
+    /// Refreshes the live scoreboards when they are older than 30 s (while a server is shown).
+    fn load_live(&self, ctx: &egui::Context) {
+        {
+            let mut l = self.live.lock().unwrap();
+            if l.loading || l.at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(30)) {
+                return;
+            }
+            l.loading = true;
+        }
+        let (live, ctx) = (self.live.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = api::bflist_servers("bf3");
+            {
+                let mut l = live.lock().unwrap();
+                l.loading = false;
+                l.at = Some(std::time::Instant::now());
+                if let Ok(list) = r {
+                    l.servers = list.into_iter().filter_map(|s| Some((s["guid"].as_str()?.to_lowercase(), s))).collect();
+                }
+            }
+            ctx.request_repaint();
+            // Once more after the data goes stale, so an open panel stays current.
+            ctx.request_repaint_after(std::time::Duration::from_secs(31));
+        });
+    }
+
     fn cookie(&self) -> Option<String> {
         match &*self.auth.lock().unwrap() {
             Auth::SignedIn(s) => Some(s.cookie.clone()),
@@ -177,10 +243,20 @@ impl App {
     }
 
     fn refresh(&self, ctx: &egui::Context) {
-        let (shared, ctx) = (self.shared.clone(), ctx.clone());
+        if self.tab == Tab::Vu {
+            self.vu.reload(ctx);
+            return;
+        }
+        let (shared, live, ctx) = (self.shared.clone(), self.live.clone(), ctx.clone());
         let (tab, query, cookie) = (self.tab, self.filters.query(), self.cookie());
         shared.lock().unwrap().loading = true;
         std::thread::spawn(move || {
+            // bflist.io in parallel: real player counts in one request (and the details' live
+            // scoreboards), instead of one Battlelog request per server.
+            let bflist = {
+                let fresh = live.lock().unwrap().at.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(30));
+                (!fresh).then(|| std::thread::spawn(|| api::bflist_servers("bf3")))
+            };
             let http = session::http();
             if shared.lock().unwrap().prefix.is_empty() {
                 let p = api::static_prefix(&http);
@@ -204,15 +280,32 @@ impl App {
                 }
             }
             ctx.request_repaint();
-            // Real player counts (some servers inflate theirs), a few at a time.
-            let guids: Vec<String> = shared
-                .lock()
-                .unwrap()
-                .servers
-                .iter()
-                .filter(|s| s.players > 0)
-                .map(|s| s.guid.clone())
-                .collect();
+            if let Some(h) = bflist {
+                if let Ok(Ok(list)) = h.join() {
+                    let mut l = live.lock().unwrap();
+                    l.at = Some(std::time::Instant::now());
+                    l.servers = list.into_iter().filter_map(|s| Some((s["guid"].as_str()?.to_lowercase(), s))).collect();
+                }
+            }
+            // Real player counts (some servers inflate theirs): the names bflist sees on the
+            // server; Battlelog's own roster, a few at a time, for servers bflist doesn't see.
+            let guids: Vec<String> = {
+                let l = live.lock().unwrap();
+                let mut s = shared.lock().unwrap();
+                let mut rest = vec![];
+                for srv in s.servers.clone() {
+                    match l.servers.get(&srv.guid.to_lowercase()) {
+                        Some(v) => {
+                            let n = v["players"].as_array().map(|a| a.len() as u32).filter(|n| *n > 0).or_else(|| v["numPlayers"].as_u64().map(|n| n as u32)).unwrap_or(0);
+                            s.real.insert(srv.guid.clone(), n);
+                        }
+                        None if srv.players > 0 => rest.push(srv.guid.clone()),
+                        None => {}
+                    }
+                }
+                rest
+            };
+            ctx.request_repaint();
             for chunk in guids.chunks(6) {
                 let handles: Vec<_> = chunk
                     .iter()
@@ -1030,6 +1123,15 @@ fn setup_style(ctx: &egui::Context) {
     });
 }
 
+/// The server list's tabs; `new_tab` is set when another one is clicked.
+fn tab_row(ui: &mut egui::Ui, current: Tab, new_tab: &mut Option<Tab>) {
+    for (t, label) in [(Tab::All, "All servers"), (Tab::Favourites, "Favourites"), (Tab::History, "History"), (Tab::Vu, "Venice Unleashed")] {
+        if ui.selectable_label(current == t, RichText::new(label).strong()).clicked() && current != t {
+            *new_tab = Some(t);
+        }
+    }
+}
+
 impl App {
     fn refresh_section(&mut self, ctx: &egui::Context) {
         match self.section {
@@ -1062,7 +1164,7 @@ impl crate::window::App for App {
                 self.refresh_section(ctx);
                 true
             }
-            Pad::Up | Pad::Down if servers && !self.visible.is_empty() && ctx.memory(|m| m.focused()).is_none() => {
+            Pad::Up | Pad::Down if servers && self.tab != Tab::Vu && !self.visible.is_empty() && ctx.memory(|m| m.focused()).is_none() => {
                 let cur = self.selected.as_ref().and_then(|g| self.visible.iter().position(|v| &v.0 == g));
                 let i = match (cur, pad) {
                     (None, _) => 0,
@@ -1078,7 +1180,7 @@ impl crate::window::App for App {
                 self.scroll_row = Some(i);
                 true
             }
-            Pad::Start if servers && ctx.memory(|m| m.focused()).is_none() => {
+            Pad::Start if servers && self.tab != Tab::Vu && ctx.memory(|m| m.focused()).is_none() => {
                 if let Some(g) = self.selected.clone() {
                     if !self.visible.iter().any(|v| v.0 == g && v.1) {
                         self.join(ctx, g, None);
@@ -1106,7 +1208,7 @@ impl crate::window::App for App {
             }
             if signed_in {
                 self.load_favs(ctx);
-                if self.tab != Tab::All {
+                if matches!(self.tab, Tab::Favourites | Tab::History) {
                     self.refresh(ctx);
                 }
             }
@@ -1242,13 +1344,28 @@ impl crate::window::App for App {
                     if let Some((t, c)) = &status {
                         ui.label(RichText::new(t).color(*c));
                     }
-                    if queued {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button(RichText::new("Leave queue").color(BAD)).clicked() {
-                                self.shared.lock().unwrap().cancel.cancel();
+                    let online = *self.online.lock().unwrap();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if queued && ui.button(RichText::new("Leave queue").color(BAD)).clicked() {
+                            self.shared.lock().unwrap().cancel.cancel();
+                        }
+                        // Players online (bflist.io); right to left, so VU first.
+                        let mut hover = vec![];
+                        for (i, (game, o)) in [("BF3", online[0]), ("VU", online[1])].into_iter().enumerate().rev() {
+                            let Some((players, servers, coverage)) = o else { continue };
+                            if i == 0 && online[1].is_some() {
+                                ui.label(RichText::new("·").color(DIM));
                             }
-                        });
-                    }
+                            let r = ui.label(RichText::new(format!("{game} {players}")).strong().color(if players > 0 { GOOD } else { DIM }));
+                            hover.push((r, format!("{game}: {players} players on {servers} servers\nbflist.io sees about {:.0}% of {game} servers, so the real number is a bit higher.", coverage * 100.0)));
+                        }
+                        if online.iter().any(Option::is_some) {
+                            ui.label(RichText::new("Online:").color(DIM));
+                        }
+                        for (r, t) in hover {
+                            r.on_hover_text(t);
+                        }
+                    });
                 });
             });
 
@@ -1280,6 +1397,18 @@ impl crate::window::App for App {
                 _ => None,
             };
             self.soldier.show(ui, ctx, &self.images, &prefix, session.as_ref());
+            return;
+        }
+
+        if self.tab == Tab::Vu {
+            self.visible.clear();
+            let prefix = self.shared.lock().unwrap().prefix.clone();
+            let mut new_tab = None;
+            self.vu.show(ui, ctx, &self.images, &prefix, &self.search, |ui| tab_row(ui, Tab::Vu, &mut new_tab));
+            if let Some(t) = new_tab {
+                self.tab = t;
+                self.refresh(ctx);
+            }
             return;
         }
 
@@ -1360,6 +1489,8 @@ impl crate::window::App for App {
         if let Some(sel) = self.selected.clone() {
             if let Some(s) = servers.iter().find(|s| s.guid == sel).cloned() {
                 let detail = self.details.lock().unwrap().get(&sel).cloned().flatten();
+                self.load_live(ctx);
+                let live = self.live.lock().unwrap().servers.get(&sel.to_lowercase()).cloned().filter(|v| v["players"].as_array().is_some_and(|a| !a.is_empty()));
                 egui::Panel::right("detail").exact_size(340.0).show(ui, |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         ui.add_space(8.0);
@@ -1393,60 +1524,73 @@ impl crate::window::App for App {
                             ui.label(RichText::new("The game launches through the EA app; progress shows in the bar at the bottom.").size(11.0).color(DIM));
                         }
                         ui.add_space(6.0);
-                        egui::Grid::new("facts").num_columns(2).spacing([16.0, 4.0]).show(ui, |ui| {
-                            let n = shown(&s);
-                            ui.label(RichText::new("Players").color(DIM));
-                            ui.horizontal(|ui| {
-                                ui.label(format!("{n} / {}{}", s.max, if s.queue > 0 { format!(" (+{} in queue)", s.queue) } else { String::new() }));
-                                if fake(&s) {
-                                    ui.label(RichText::new(format!("· server claims {}", s.players)).color(ACCENT));
-                                }
-                            });
-                            ui.end_row();
-                            ui.label(RichText::new("Ping").color(DIM));
-                            ui.label(if s.ip.is_empty() {
-                                "—".into()
-                            } else {
+                        // Facts in two short lines: players · ping · country · expansion, then
+                        // preset · ranked · PunkBuster · password · address.
+                        let n = shown(&s);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let dot = |ui: &mut egui::Ui| ui.label(RichText::new("·").color(DIM));
+                            ui.label(RichText::new(format!("{n} / {}", s.max)).strong()).on_hover_text("Players");
+                            if s.queue > 0 {
+                                ui.label(RichText::new(format!("+{} in queue", s.queue)).color(DIM));
+                            }
+                            if fake(&s) {
+                                ui.label(RichText::new("!").strong().color(ACCENT)).on_hover_text(format!("Fake player count: the server claims {}", s.players));
+                            }
+                            if !s.ip.is_empty() {
+                                dot(ui);
                                 match pings.get(&s.ip) {
-                                    Some(Some(ms)) => format!("{ms} ms"),
-                                    Some(None) => "No reply".into(),
-                                    None => "Measuring…".into(),
+                                    Some(Some(ms)) => {
+                                        let c = if *ms < 80 { GOOD } else if *ms < 150 { ACCENT } else { BAD };
+                                        ui.label(RichText::new(format!("{ms} ms")).color(c));
+                                    }
+                                    Some(None) => {
+                                        ui.label(RichText::new("no ping").color(DIM)).on_hover_text("The server doesn't answer pings");
+                                    }
+                                    None => {
+                                        ui.label(RichText::new("… ms").color(DIM));
+                                    }
                                 }
-                            });
-                            ui.end_row();
-                            ui.label(RichText::new("Address").color(DIM));
-                            ui.label(if s.ip.is_empty() { "Hidden".into() } else { format!("{}:{}", s.ip, s.port) });
-                            ui.end_row();
-                            ui.label(RichText::new("Preset").color(DIM));
-                            ui.label(preset_name(s.preset));
-                            ui.end_row();
-                            ui.label(RichText::new("Expansion").color(DIM));
-                            ui.horizontal(|ui| {
-                                if let Some(t) = api::expansion_tag(&prefix, s.expansion) {
-                                    self.image(ui, &t, egui::vec2(22.0, 13.0));
-                                }
-                                ui.label(api::expansion_name(s.expansion));
-                            });
-                            ui.end_row();
-                            ui.label(RichText::new("Country").color(DIM));
-                            ui.horizontal(|ui| {
-                                if let Some(fl) = api::flag_image(&prefix, &s.country) {
-                                    self.image(ui, &fl, egui::vec2(18.0, 12.0));
-                                }
-                                ui.label(if s.country.is_empty() { "—".into() } else { crate::countries::name(&s.country) });
-                            });
-                            ui.end_row();
-                            ui.label(RichText::new("Features").color(DIM));
-                            let mut fts = vec![if s.ranked { "Ranked" } else { "Unranked" }];
+                            }
+                            if !s.country.is_empty() {
+                                dot(ui);
+                                let r = ui.horizontal(|ui| {
+                                    if let Some(fl) = api::flag_image(&prefix, &s.country) {
+                                        self.image(ui, &fl, egui::vec2(18.0, 12.0));
+                                    }
+                                    ui.label(s.country.to_uppercase());
+                                });
+                                r.response.on_hover_text(crate::countries::name(&s.country));
+                            }
+                            dot(ui);
+                            if let Some(t) = api::expansion_tag(&prefix, s.expansion) {
+                                self.image(ui, &t, egui::vec2(22.0, 13.0));
+                            }
+                            ui.label(api::expansion_name(s.expansion));
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let mut fts = vec![preset_name(s.preset), if s.ranked { "Ranked" } else { "Unranked" }];
                             if s.punkbuster {
                                 fts.push("PunkBuster");
                             }
                             if s.password {
                                 fts.push("Password");
                             }
-                            ui.label(fts.join(" · "));
-                            ui.end_row();
+                            ui.label(RichText::new(fts.join(" · ")).size(12.0).color(DIM));
+                            if !s.ip.is_empty() {
+                                let addr = format!("{}:{}", s.ip, s.port);
+                                ui.label(RichText::new("·").size(12.0).color(DIM));
+                                let r = ui.add(egui::Button::new(RichText::new(&addr).size(12.0).color(DIM)).frame(false));
+                                if r.on_hover_text("Copy address").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                    ui.ctx().copy_text(addr);
+                                }
+                            }
                         });
+                        if let Some(lv) = &live {
+                            ui.add_space(4.0);
+                            crate::vu_list::round_info(ui, lv);
+                        }
                         match &detail {
                             None => {
                                 ui.add_space(6.0);
@@ -1473,7 +1617,12 @@ impl crate::window::App for App {
                                 if !d.rotation.is_empty() {
                                     ui.add_space(8.0);
                                     ui.label(RichText::new(format!("MAP ROTATION ({})", d.rotation.len())).strong().size(12.0).color(ACCENT));
-                                    for (i, (m, mode)) in d.rotation.iter().enumerate() {
+                                    // Collapsed: the map being played and the next two (wrapping).
+                                    let len = d.rotation.len();
+                                    let cur = d.rotation.iter().position(|(m, mode)| *m == s.map && *mode == s.mode).unwrap_or(0);
+                                    let rows: Vec<usize> = if self.rotation_all || len <= 3 { (0..len).collect() } else { (0..3).map(|k| (cur + k) % len).collect() };
+                                    for i in rows {
+                                        let (m, mode) = &d.rotation[i];
                                         let current = *m == s.map && *mode == s.mode;
                                         ui.horizontal(|ui| {
                                             ui.label(RichText::new(format!("{}.", i + 1)).size(11.0).color(DIM));
@@ -1482,8 +1631,14 @@ impl crate::window::App for App {
                                             ui.label(RichText::new(data::mode_name(*mode)).size(11.0).color(DIM));
                                         });
                                     }
+                                    if len > 3 {
+                                        let t = if self.rotation_all { "Show less ▴".to_string() } else { format!("Show all {len} maps ▾") };
+                                        if ui.add(egui::Button::new(RichText::new(t).size(11.0).color(ACCENT)).frame(false)).clicked() {
+                                            self.rotation_all = !self.rotation_all;
+                                        }
+                                    }
                                 }
-                                if !d.players.is_empty() {
+                                if live.is_none() && !d.players.is_empty() {
                                     ui.add_space(8.0);
                                     ui.label(RichText::new(format!("PLAYERS ({})", d.players.len())).strong().size(12.0).color(ACCENT));
                                     // Two columns, alphabetical row by row (left, right, next line).
@@ -1502,6 +1657,38 @@ impl crate::window::App for App {
                                     });
                                 }
                             }
+                        }
+                        let roster: &[api::RosterLine] = match &detail {
+                            Some(Ok(d)) => &d.players,
+                            _ => &[],
+                        };
+                        if let Some(lv) = &live {
+                            // Live scoreboard (bflist.io): team by team. Names open the
+                            // soldier when Battlelog's roster has them.
+                            ui.add_space(8.0);
+                            let n = lv["players"].as_array().map_or(0, |a| a.len());
+                            ui.label(RichText::new(format!("PLAYERS ({n})")).strong().size(12.0).color(ACCENT))
+                                .on_hover_text("Live scores from bflist.io, refreshed every 30 seconds");
+                            crate::vu_list::scoreboard(ui, lv, "bf3", |ui, p| {
+                                let name = p["name"].as_str().unwrap_or("—");
+                                let line = roster.iter().find(|r| r.name.eq_ignore_ascii_case(name) && !r.persona_id.is_empty());
+                                let text = match line {
+                                    Some(r) if !r.clan.is_empty() => format!("[{}] {name}", r.clan),
+                                    _ => name.to_string(),
+                                };
+                                let hover = [p["rankLabel"].as_str(), p["squadLabel"].as_str().map(|s| format!("Squad {s}")).as_deref()]
+                                    .into_iter()
+                                    .flatten()
+                                    .collect::<Vec<_>>()
+                                    .join(" · ");
+                                let b = ui.add(egui::Button::new(RichText::new(text).size(12.0)).frame(false).truncate());
+                                let b = if hover.is_empty() { b } else { b.on_hover_text(hover) };
+                                if let Some(r) = line {
+                                    if b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                        open_soldier = Some(crate::soldier::Persona { id: r.persona_id.clone(), name: r.name.clone() });
+                                    }
+                                }
+                            });
                         }
                     });
                 });
@@ -1537,11 +1724,11 @@ impl crate::window::App for App {
 
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
-                for (t, label) in [(Tab::All, "All servers"), (Tab::Favourites, "Favourites"), (Tab::History, "History")] {
-                    if ui.selectable_label(self.tab == t, RichText::new(label).strong()).clicked() && self.tab != t {
-                        self.tab = t;
-                        self.refresh(ctx);
-                    }
+                let mut new_tab = None;
+                tab_row(ui, self.tab, &mut new_tab);
+                if let Some(t) = new_tab {
+                    self.tab = t;
+                    self.refresh(ctx);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !servers.is_empty() {
@@ -1568,6 +1755,7 @@ impl crate::window::App for App {
                             Tab::Favourites => "No favourite servers yet. Select a server and press the ☆ button.",
                             Tab::History => "You haven't played on any server yet.",
                             Tab::All => "No server matches these filters.",
+                            Tab::Vu => "",
                         }
                     };
                     ui.label(RichText::new(t).color(DIM));

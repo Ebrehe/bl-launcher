@@ -25,6 +25,7 @@ mod steam;
 mod tools;
 mod update;
 mod vu;
+mod vu_list;
 mod window;
 
 fn main() -> Result<(), String> {

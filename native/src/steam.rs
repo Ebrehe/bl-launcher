@@ -181,6 +181,10 @@ fn steam_dir() -> Option<PathBuf> {
     p.join("steam.exe").is_file().then_some(p)
 }
 
+pub fn steam_exe() -> Option<PathBuf> {
+    steam_dir().map(|d| d.join("steam.exe"))
+}
+
 /// The signed-in (most recent) Steam account's localconfig.vdf.
 fn localconfig(steam: &Path) -> Option<PathBuf> {
     let users = std::fs::read_to_string(steam.join(r"config\loginusers.vdf")).ok()?;

@@ -1,6 +1,6 @@
 [package]
 name = "bl-native"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 description = "BL Launcher without a resident WebView: native UI, Battlelog over plain HTTP, WebView only to sign in."
 

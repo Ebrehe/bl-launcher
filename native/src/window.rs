@@ -117,7 +117,7 @@ impl<A: App, F: FnOnce(&egui::Context) -> A> Runner<A, F> {
             state.egui_input_mut().events.extend(events);
         }
         let input = state.take_egui_input(&window);
-        let out = self.ctx.run_ui(input, |ui| app.ui(ui));
+        let mut out = self.ctx.run_ui(input, |ui| app.ui(ui));
         if std::mem::take(&mut self.pad_follow_focus) {
             if let Some(r) = self.ctx.memory(|m| m.focused()).and_then(|id| self.ctx.read_response(id)) {
                 let c = r.rect.intersect(self.ctx.content_rect()).center() * out.pixels_per_point;
@@ -146,6 +146,8 @@ impl<A: App, F: FnOnce(&egui::Context) -> A> Runner<A, F> {
                 let _ = buffer.present();
             }
         }
+        // The renderer only reads the deltas; epaint asserts (debug builds) they were handled.
+        out.textures_delta.clear();
 
         // When egui wants the next frame (animations, spinners).
         let delay = out

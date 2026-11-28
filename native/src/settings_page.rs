@@ -56,6 +56,18 @@ fn set_hudfix_pb_off(on: bool) {
     let _ = std::fs::write(settings_file(), v.to_string());
 }
 
+/// Start the EA app (and Steam for the Steam copy) when the launcher opens (default on).
+pub fn start_clients() -> bool {
+    read_settings()["startClients"].as_bool().unwrap_or(true)
+}
+
+fn set_start_clients(on: bool) {
+    let mut v = read_settings();
+    v["startClients"] = Value::Bool(on);
+    let _ = std::fs::create_dir_all(session::data_dir());
+    let _ = std::fs::write(settings_file(), v.to_string());
+}
+
 fn images_dir() -> std::path::PathBuf {
     session::data_dir().join("images")
 }
@@ -279,6 +291,24 @@ impl Page {
                             let _ = tools::open_game_folder(custom_dir());
                         }
                     });
+                });
+
+                // ---- start the EA app / Steam
+                let steam_copy = found && info.as_ref().and_then(|i| i["dir"].as_str()).is_some_and(|d| d.to_ascii_lowercase().contains(r"\steamapps\common\"));
+                let mut on = start_clients();
+                section(ui, "On start", Some(if on { ("On", GOOD) } else { ("Off", DIM) }), |ui| {
+                    let what = if steam_copy { "Start Steam and the EA app when BL Launcher opens" } else { "Start the EA app when BL Launcher opens" };
+                    if ui.checkbox(&mut on, what).changed() {
+                        set_start_clients(on);
+                        if on {
+                            std::thread::spawn(|| tools::start_clients(custom_dir()));
+                        }
+                    }
+                    ui.label(RichText::new(if steam_copy {
+                        "Your Battlefield 3 is the Steam copy: the EA app starts it through Steam, so both are started in the background (if they aren't running yet) and joining doesn't wait for them."
+                    } else {
+                        "The EA app is started in the background (if it isn't running yet) so joining doesn't wait for it."
+                    }).color(DIM).size(12.0));
                 });
 
                 // ---- Steam

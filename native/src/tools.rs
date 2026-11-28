@@ -317,6 +317,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hudfix_release_page_resolves_official_assets_without_api_metadata() {
+        let release = hudfix_from_release_page("https://github.com/Bartis1313/bf3-hudfix/releases/tag/final").unwrap();
+        assert_eq!(release["tag"], "final");
+        assert_eq!(release["url"], "https://github.com/Bartis1313/bf3-hudfix/releases/download/final/Engine.BuildInfo_Win32_Retail_dll.dll");
+        assert_eq!(release["origUrl"], "https://github.com/Bartis1313/bf3-hudfix/releases/download/final/Engine_BuildInfo_orig.dll");
+        assert!(release["updated"].is_null());
+    }
+
+    #[test]
+    fn hudfix_release_page_rejects_unresolved_or_unrelated_urls() {
+        for page in [
+            "https://github.com/Bartis1313/bf3-hudfix/releases/latest",
+            "https://github.com/Bartis1313/bf3-hudfix/releases/tag/",
+            "https://example.com/Bartis1313/bf3-hudfix/releases/tag/final",
+            "https://github.com/another/project/releases/tag/final",
+            "https://github.com/Bartis1313/bf3-hudfix/releases/tag/final?other=1",
+        ] {
+            assert!(hudfix_from_release_page(page).is_err(), "{page}");
+        }
+    }
+
+    #[test]
     fn reads_fixed_version_without_powershell() {
         let system = std::env::var_os("WINDIR").expect("Windows directory");
         let version = file_version(&PathBuf::from(system).join("System32").join("kernel32.dll"))
@@ -428,8 +450,22 @@ pub fn hudfix_latest(http: &Http) -> Result<Value, String> {
     let url = format!("https://api.github.com/repos/{HUDFIX_REPO}/releases/latest");
     let r = http.get(&url).header("Accept", "application/vnd.github+json").send()
         .map_err(|e| format!("Couldn't reach GitHub: {e}"))?;
+    if matches!(r.status().as_u16(), 403 | 429) {
+        let status = r.status();
+        let limited = r.headers().get("x-ratelimit-remaining").is_some_and(|v| v == "0");
+        let reason = format!("GitHub API returned {status}{}", if limited { " (rate limit reached)" } else { "" });
+        // Public release downloads do not require the REST API. Resolve the
+        // current tag via GitHub's redirect instead of retrying a limited API.
+        let page = http.get(format!("https://github.com/{HUDFIX_REPO}/releases/latest"))
+            .send().map_err(|e| format!("{reason}; couldn't reach the release page: {e}"))?;
+        if !page.status().is_success() {
+            return Err(format!("{reason}; release page returned {}", page.status()));
+        }
+        return hudfix_from_release_page(page.url().as_str())
+            .map_err(|e| format!("{reason}; {e}"));
+    }
     if !r.status().is_success() {
-        return Err(format!("GitHub returned {}", r.status()));
+        return Err(format!("GitHub API returned {}", r.status()));
     }
     let rel: Value = r.json().map_err(|e| format!("Couldn't read GitHub's reply: {e}"))?;
     let prefix = format!("https://github.com/{HUDFIX_REPO}/releases/download/");
@@ -447,6 +483,25 @@ pub fn hudfix_latest(http: &Http) -> Result<Value, String> {
         "url": dll,
         "origUrl": asset(HUDFIX_ORIG).map(|a| a.0),
         "page": rel["html_url"],
+    }))
+}
+
+fn hudfix_from_release_page(page: &str) -> Result<Value, String> {
+    let url = reqwest::Url::parse(page).map_err(|e| format!("Invalid release page: {e}"))?;
+    let prefix = format!("/{HUDFIX_REPO}/releases/tag/");
+    let tag = url.path().strip_prefix(&prefix).filter(|s| !s.is_empty())
+        .ok_or("GitHub didn't resolve the latest HUD fix release")?;
+    if url.origin().ascii_serialization() != "https://github.com" || url.query().is_some() || url.fragment().is_some() {
+        return Err("Unexpected HUD fix release page".into());
+    }
+    let asset = |name: &str| format!("https://github.com/{HUDFIX_REPO}/releases/download/{tag}/{name}");
+    Ok(json!({
+        "tag": tag,
+        "published": null,
+        "updated": null,
+        "url": asset(HUDFIX_DLL),
+        "origUrl": asset(HUDFIX_ORIG),
+        "page": url.as_str(),
     }))
 }
 

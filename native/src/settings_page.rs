@@ -312,7 +312,8 @@ impl Page {
                 let release_updated = h["release"]["updated"].as_str();
                 let outdated = installed && lat.is_some_and(|l| {
                     let changed_tag = h["release"]["tag"].as_str().zip(l["tag"].as_str()).is_some_and(|(a, b)| a != b);
-                    let changed_asset = l["updated"].as_str().is_some_and(|latest| release_updated != Some(latest));
+                    // Only when both dates are known: a release-page install records none.
+                    let changed_asset = l["updated"].as_str().zip(release_updated).is_some_and(|(latest, installed)| latest != installed);
                     changed_tag || changed_asset
                 });
                 let unknown = installed && h["release"].is_null();

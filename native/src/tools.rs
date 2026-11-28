@@ -167,9 +167,40 @@ fn game_running() -> bool {
 }
 
 fn file_version(path: &Path) -> Option<String> {
-    let script = format!("(Get-Item -LiteralPath {}).VersionInfo.FileVersion", ps_quote(&path.to_string_lossy()).ok()?);
-    let (code, out) = powershell(script).ok()?;
-    (code == 0 && !out.is_empty()).then(|| out.replace(", ", ".").replace(',', "."))
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+    };
+
+    // Read the executable's fixed version directly. Wine/Proton may provide only
+    // a PowerShell stub, and localized FileVersion strings are not canonical.
+    let filename: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        let size = GetFileVersionInfoSizeW(filename.as_ptr(), std::ptr::null_mut());
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        if GetFileVersionInfoW(filename.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        let mut info = std::ptr::null_mut();
+        let mut len = 0;
+        if VerQueryValueW(data.as_ptr().cast(), [b'\\' as u16, 0].as_ptr(), &mut info, &mut len) == 0
+            || info.is_null()
+            || len < std::mem::size_of::<VS_FIXEDFILEINFO>() as u32
+        {
+            return None;
+        }
+        // The resource buffer is byte-aligned; avoid assuming struct alignment.
+        let version = std::ptr::read_unaligned(info.cast::<VS_FIXEDFILEINFO>());
+        if version.dwSignature != 0xFEEF04BD {
+            return None;
+        }
+        Some(format!("{}.{}.{}.{}",
+            version.dwFileVersionMS >> 16, version.dwFileVersionMS & 0xffff,
+            version.dwFileVersionLS >> 16, version.dwFileVersionLS & 0xffff))
+    }
 }
 
 /// "running" / "stopped" / "missing" for a Windows service.
@@ -284,6 +315,22 @@ fn hudfix_moves(game: &Path, punkbuster: bool) -> Option<(Vec<(PathBuf, PathBuf)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_fixed_version_without_powershell() {
+        let system = std::env::var_os("WINDIR").expect("Windows directory");
+        let version = file_version(&PathBuf::from(system).join("System32").join("kernel32.dll"))
+            .expect("kernel32.dll has a fixed version resource");
+        let parts: Vec<_> = version.split('.').collect();
+        assert_eq!(parts.len(), 4);
+        assert!(parts.iter().all(|part| part.parse::<u16>().is_ok()));
+    }
+
+    #[test]
+    fn missing_executable_has_no_version() {
+        let path = std::env::temp_dir().join(format!("bl-version-missing-{}.exe", std::process::id()));
+        assert_eq!(file_version(&path), None);
+    }
 
     fn apply(game: &Path, pb: bool) -> Option<&'static str> {
         let (moves, note) = hudfix_moves(game, pb)?;

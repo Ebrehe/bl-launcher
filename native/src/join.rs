@@ -323,10 +323,10 @@ pub const COOP_MISSIONS: &[(&str, &str, &str)] = &[
 ];
 pub const DIFFICULTIES: &[(&str, &str)] = &[("EASY", "Easy"), ("NORMAL", "Normal"), ("HARD", "Hard")];
 
-/// Campaign or a public co-op match (no server reservation).
+/// A public co-op match (no server reservation). The campaign starts offline, without
+/// Battlelog: start_offline_campaign.
 #[derive(Clone, Debug)]
 pub enum Solo {
-    Campaign,
     /// level: "any" or COOP_00x; difficulty: EASY / NORMAL / HARD
     Coop { level: String, difficulty: String },
 }
@@ -364,10 +364,6 @@ pub fn start_solo(http: &reqwest::blocking::Client, s: &Session, mode: Solo, mut
 
 fn run_solo(http: &reqwest::blocking::Client, s: &Session, mode: Solo, report: &mut impl FnMut(Progress)) -> Result<(), String> {
     let cmd = match &mode {
-        Solo::Campaign => {
-            report(Progress::Step("Preparing the campaign…".into()));
-            state_cmd(http, s, "2", "State_ResumeCampaign", vec![])?
-        }
         Solo::Coop { level, difficulty } => {
             let ok_level = level == "any" || COOP_MISSIONS.iter().any(|m| m.0 == level);
             if !ok_level || !DIFFICULTIES.iter().any(|d| d.0 == difficulty) {
@@ -407,6 +403,40 @@ fn run_solo(http: &reqwest::blocking::Client, s: &Session, mode: Solo, report: &
     wait_for_ea_steam_launcher();
     report(Progress::Step("Launching game…".into()));
     launch_with_recovery(&cmd, report)?;
+    report(Progress::Launched);
+    follow(report, &Cancel::default()).result()
+}
+
+/// The campaign without Battlelog or a sign-in (works offline): the EA app starts the game with
+/// `singleplayer` as its only argument (PCGamingWiki, "Play Campaign Offline"). The Steam copy
+/// is started through Steam, so Steam is started first when it isn't running.
+pub fn start_offline_campaign(mut report: impl FnMut(Progress)) {
+    if let Err(e) = run_offline_campaign(&mut report) {
+        report(Progress::Failed(e));
+    }
+}
+
+fn run_offline_campaign(report: &mut impl FnMut(Progress)) -> Result<(), String> {
+    let steam_copy = !crate::wine::active() && crate::tools::steam_install(&crate::settings_page::custom_dir());
+    if steam_copy && !process_running("steam.exe") {
+        report(Progress::Step("Starting Steam…".into()));
+        let steam = crate::steam::steam_exe().ok_or("Steam isn't installed, and this Battlefield 3 is the Steam copy")?;
+        std::process::Command::new(steam).arg("-silent").spawn().map_err(|e| format!("Couldn't start Steam: {e}"))?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline && !process_running("steam.exe") {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        // Give Steam a moment to come up before the EA app asks it to start the game.
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    ensure_ea(report)?;
+    if game::playing() || process_running("bf3.exe") {
+        report(Progress::Step("Closing the running game…".into()));
+        game::kill();
+    }
+    wait_for_ea_steam_launcher();
+    report(Progress::Step("Launching the campaign…".into()));
+    launch_with_recovery("singleplayer", report)?;
     report(Progress::Launched);
     follow(report, &Cancel::default()).result()
 }
@@ -702,6 +732,8 @@ fn launch(cmd: &str) -> Result<(), String> {
     let Some(link) = parsed.as_ref().and_then(|v| v["statuslink"].as_str()).map(String::from) else {
         let err = parsed.and_then(|v| v["error"].as_str().map(String::from)).unwrap_or(format!("HTTP {status}"));
         return Err(match err.as_str() {
+            // 409 Conflict: a launch the EA app still thinks is running (restarting it helps).
+            _ if status == reqwest::StatusCode::CONFLICT => BUSY.into(),
             "ANOTHER_REQUEST_IS_ACTIVE" => BUSY.into(),
             other => format!("The EA app didn't start the game ({other})"),
         });

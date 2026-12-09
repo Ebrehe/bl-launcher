@@ -567,7 +567,29 @@ impl App {
         });
     }
 
-    /// Campaign or a public co-op match, with the same status bar as a server join.
+    /// The campaign offline (no Battlelog, no sign-in), with the same status bar as a join.
+    fn start_offline_campaign(&self, ctx: &egui::Context) {
+        let (shared, ctx) = (self.shared.clone(), ctx.clone());
+        let gen = {
+            let mut st = shared.lock().unwrap();
+            st.cancel.cancel();
+            st.join_gen += 1;
+            st.joining = true;
+            st.queued = false;
+            st.in_game = None;
+            st.join_gen
+        };
+        std::thread::spawn(move || {
+            join::start_offline_campaign(progress(shared.clone(), ctx.clone(), "the campaign".into(), gen));
+            let mut st = shared.lock().unwrap();
+            if st.join_gen == gen {
+                st.joining = false;
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// A public co-op match, with the same status bar as a server join.
     fn start_solo(&self, ctx: &egui::Context, mode: join::Solo) {
         let Auth::SignedIn(s) = self.auth.lock().unwrap().clone() else {
             self.shared.lock().unwrap().status = Some(("Sign in to play".into(), BAD));
@@ -575,7 +597,6 @@ impl App {
         };
         let (shared, ctx) = (self.shared.clone(), ctx.clone());
         let name = match &mode {
-            join::Solo::Campaign => "the campaign".to_string(),
             join::Solo::Coop { level, .. } => join::COOP_MISSIONS.iter().find(|m| m.0 == level).map(|m| format!("co-op: {}", m.1)).unwrap_or_else(|| "co-op".into()),
         };
         let gen = {
@@ -616,28 +637,12 @@ impl App {
         egui::CentralPanel::default().show(ui, |ui| {
             if !signed_in {
                 ui.add_space(40.0);
-                ui.vertical_centered(|ui| ui.label(RichText::new("Sign in to play the campaign or co-op.").color(DIM).size(15.0)));
+                ui.vertical_centered(|ui| ui.label(RichText::new("Sign in to play co-op. The campaign needs no sign-in: use CAMPAIGN at the top.").color(DIM).size(15.0)));
                 return;
             }
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(1100.0);
                 let frame = || egui::Frame::new().fill(Color32::from_rgb(0x17, 0x20, 0x29)).corner_radius(6.0).inner_margin(14.0);
-                frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new("CAMPAIGN").strong().color(ACCENT));
-                            ui.label("Starts the single-player campaign where you left off.");
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let b = egui::Button::new(RichText::new("Play campaign").strong().color(Color32::BLACK)).fill(ACCENT);
-                            if ui.add_enabled(!joining, b).clicked() {
-                                start = Some(join::Solo::Campaign);
-                            }
-                        });
-                    });
-                });
-                ui.add_space(10.0);
                 frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -1220,24 +1225,36 @@ impl crate::window::App for App {
                 ui.label(RichText::new("Launcher").strong().size(17.0));
                 ui.label(RichText::new("BATTLEFIELD 3").color(DIM).size(11.0));
                 ui.add_space(16.0);
+                // CAMPAIGN (None) looks like the sections but isn't one: it starts the campaign
+                // right away, offline (no Battlelog).
                 for (sec, label) in [
-                    (Section::Servers, "SERVERS"),
-                    (Section::Friends, "FRIENDS"),
-                    (Section::Soldier, "SOLDIER"),
-                    (Section::Coop, "CO-OP"),
-                    (Section::Private, "PRIVATE"),
+                    (Some(Section::Servers), "SERVERS"),
+                    (Some(Section::Friends), "FRIENDS"),
+                    (Some(Section::Soldier), "SOLDIER"),
+                    (Some(Section::Coop), "CO-OP"),
+                    (None, "CAMPAIGN"),
+                    (Some(Section::Private), "PRIVATE"),
                 ] {
-                    let text =
-                        RichText::new(label)
-                            .strong()
-                            .size(13.0)
-                            .color(if self.section == sec {
-                                ACCENT
+                    let on = sec == Some(self.section);
+                    let text = RichText::new(label).strong().size(13.0).color(if on { ACCENT } else { Color32::LIGHT_GRAY });
+                    let r = ui.selectable_label(on, text);
+                    match sec {
+                        Some(sec) => {
+                            if r.clicked() {
+                                self.section = sec;
+                            }
+                        }
+                        None => {
+                            let busy = self.shared.lock().unwrap().joining;
+                            let r = r.on_hover_text(if busy {
+                                "A game is already starting"
                             } else {
-                                Color32::LIGHT_GRAY
+                                "Play the campaign offline: Battlefield 3 starts through the EA app, without Battlelog or signing in"
                             });
-                    if ui.selectable_label(self.section == sec, text).clicked() {
-                        self.section = sec;
+                            if r.clicked() && !busy {
+                                self.start_offline_campaign(ctx);
+                            }
+                        }
                     }
                 }
                 ui.add_space(12.0);

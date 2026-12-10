@@ -6,15 +6,32 @@ Steam/Proton prefix using the [Linux guide](docs/linux.md).
 
 The launcher talks to Battlelog over plain HTTP (the same requests Battlelog's own JavaScript makes) and draws its window natively with [egui](https://github.com/emilk/egui) on the CPU, so it uses about 25–40 MB of memory and no GPU. A WebView is only opened to sign in to EA.
 
+![BL Launcher's server list](docs/screenshot.png)
+
 ## Features
 
-- **Servers**: Battlelog's filters, favourites and history, real player counts (some servers fake theirs), ping, map rotation and player list, joining (queue, passwords, joining friends).
+- **Servers**
+  - Battlelog's filters, favourites and history, ping, and joining: queues, passwords and joining friends.
+  - Real player counts: some servers fake theirs, and those are marked with "!".
+  - Server details: the map rotation (the current map and the next ones), round time, team tickets, and a live scoreboard with every player's score, K/D and ping, team by team.
+  - Live data comes from [bflist.io](https://bflist.io), since Battlelog no longer has a scoreboard for BF3.
+- **Venice Unleashed**: a tab in the server list with every [Venice Unleashed](https://veniceunleashed.net) community server bflist.io can see. Bots are counted apart from people, and Join opens Venice Unleashed directly.
+- **Campaign**: one click in the top bar starts the campaign through the EA app, offline, without Battlelog or signing in.
+- **Co-op**: quick match, your missions and difficulties, friends' best scores.
 - **Friends**: online status, join a friend, friend requests.
 - **Soldier**: overview, weapons and vehicles (with their own pages), awards, assignments, dog tags, loadout, unlocks, player search.
-- **Co-op and campaign**.
-- **Private servers**: host a [Venice Unleashed](https://veniceunleashed.net) server for Steam friends without opening ports (Steam relay tunnel), list it publicly, add bots ([fun-bots](https://github.com/Joe91/fun-bots)).
-- **Settings**: HUD fix mod ([bf3-hudfix](https://github.com/Bartis1313/bf3-hudfix)), PunkBuster install / repair, EA license repair, "Play" in Steam opens the launcher, self-update.
-- Join problems are handled the way Battlelog handles them (its own error codes from the game), and a game crash while connecting is reported instead of silently closing.
+- **Private servers**:
+  - Host a Venice Unleashed server for Steam friends without opening ports, through a Steam relay tunnel.
+  - List it publicly, and add bots ([fun-bots](https://github.com/Joe91/fun-bots)).
+- **Settings**:
+  - HUD fix mod ([bf3-hudfix](https://github.com/Bartis1313/bf3-hudfix)), turned off automatically for PunkBuster servers (optional).
+  - PunkBuster install and repair, EA license repair.
+  - "Play" in Steam opens the launcher, on Windows and with Linux Steam.
+  - Start the EA app (and Steam for the Steam copy) when the launcher opens.
+  - Self-update.
+- **Players online**: BF3 and Venice Unleashed player counts at the bottom right.
+- **Controller**: Xbox-style controllers (XInput). The left stick moves the cursor, LB/RB switch sections, and Start joins the selected server.
+- **Join problems** are handled the way Battlelog handles them, using the game's own error codes. A game crash while connecting is reported instead of the game silently closing.
 
 ## Download
 

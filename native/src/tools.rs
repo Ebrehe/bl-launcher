@@ -15,6 +15,10 @@ type Http = reqwest::blocking::Client;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const BF3_KEY: &str = r"SOFTWARE\EA Games\Battlefield 3";
 const HUDFIX_REPO: &str = "Bartis1313/bf3-hudfix";
+/// hudfix replaces this dll. Until the game update of 10 December 2026 the game shipped its own
+/// (~17 KB), kept as HUDFIX_ORIG while the mod is in (hudfix "final" loads it from there).
+/// Since that update the game ships none and only looks for one: the mod ("2026" release) is
+/// just this file, and removing it means deleting it.
 const HUDFIX_DLL: &str = "Engine.BuildInfo_Win32_Retail_dll.dll";
 const HUDFIX_ORIG: &str = "Engine_BuildInfo_orig.dll";
 /// Where hudfix waits while it is turned off for a PunkBuster server.
@@ -244,15 +248,17 @@ fn run_hidden(program: &str, args: &[&str]) -> bool {
     Command::new(program).args(args).creation_flags(CREATE_NO_WINDOW).status().is_ok_and(|s| s.success())
 }
 
+/// The mod is in place (with the game's original kept beside it, or, since the December 2026
+/// update, on its own).
 fn hudfix_installed(dir: &Path) -> bool {
-    dir.join(HUDFIX_ORIG).is_file() && size_of(&dir.join(HUDFIX_DLL)).is_some_and(|s| s > ORIGINAL_MAX)
+    size_of(&dir.join(HUDFIX_DLL)).is_some_and(|s| s > ORIGINAL_MAX)
 }
 
-/// hudfix set aside for a PunkBuster server: the game's original dll is back in place and
-/// hudfix waits under this name until the next server without PunkBuster.
+/// hudfix set aside for a PunkBuster server: hudfix waits under HUDFIX_OFF until the next
+/// server without PunkBuster; the game's original dll is back in place, or there is none.
 fn hudfix_suspended(dir: &Path) -> bool {
     size_of(&dir.join(HUDFIX_OFF)).is_some_and(|s| s > ORIGINAL_MAX)
-        && size_of(&dir.join(HUDFIX_DLL)).is_some_and(|s| s <= ORIGINAL_MAX)
+        && size_of(&dir.join(HUDFIX_DLL)).is_none_or(|s| s <= ORIGINAL_MAX)
 }
 
 /// Renames files in the game folder in order; falls back to one elevated PowerShell run
@@ -332,9 +338,19 @@ pub fn hudfix_resume(dir: Option<String>) -> Result<(), String> {
 fn hudfix_moves(game: &Path, punkbuster: bool) -> Option<(Vec<(PathBuf, PathBuf)>, &'static str)> {
     let (main, orig, parked) = (game.join(HUDFIX_DLL), game.join(HUDFIX_ORIG), game.join(HUDFIX_OFF));
     if punkbuster && hudfix_installed(game) {
-        Some((vec![(main.clone(), parked), (orig, main)], "HUD fix turned off for this PunkBuster server"))
+        // The game's original goes back in place; since the December 2026 update there is none.
+        let mut moves = vec![(main.clone(), parked)];
+        if orig.is_file() {
+            moves.push((orig, main));
+        }
+        Some((moves, "HUD fix turned off for this PunkBuster server"))
     } else if !punkbuster && hudfix_suspended(game) {
-        Some((vec![(main.clone(), orig), (parked, main)], "HUD fix turned back on"))
+        let mut moves = vec![];
+        if main.is_file() {
+            moves.push((main.clone(), orig));
+        }
+        moves.push((parked, main));
+        Some((moves, "HUD fix turned back on"))
     } else {
         None
     }
@@ -418,6 +434,28 @@ mod tests {
         for f in [HUDFIX_DLL, HUDFIX_ORIG] {
             std::fs::remove_file(game.join(f)).unwrap();
         }
+        std::fs::remove_dir(&game).unwrap();
+    }
+
+    /// Since the game update of December 2026 the game has no BuildInfo dll of its own.
+    #[test]
+    fn hudfix_without_an_original_dll() {
+        let game = std::env::temp_dir().join(format!("bl-hudfix-test-new-{}", std::process::id()));
+        std::fs::create_dir_all(&game).unwrap();
+        let hud = vec![1u8; 667_648];
+        std::fs::write(game.join(HUDFIX_DLL), &hud).unwrap();
+        assert!(hudfix_installed(&game) && !hudfix_suspended(&game));
+
+        assert_eq!(apply(&game, true), Some("HUD fix turned off for this PunkBuster server"));
+        assert!(!game.join(HUDFIX_DLL).exists() && !game.join(HUDFIX_ORIG).exists(), "no dll at all, as shipped");
+        assert!(hudfix_suspended(&game) && !hudfix_installed(&game));
+        assert!(apply(&game, true).is_none());
+        assert_eq!(apply(&game, false), Some("HUD fix turned back on"));
+        assert_eq!(std::fs::read(game.join(HUDFIX_DLL)).unwrap(), hud);
+        assert!(!game.join(HUDFIX_ORIG).exists() && !game.join(HUDFIX_OFF).exists());
+        assert!(hudfix_installed(&game));
+
+        std::fs::remove_file(game.join(HUDFIX_DLL)).unwrap();
         std::fs::remove_dir(&game).unwrap();
     }
 }
@@ -556,22 +594,20 @@ pub fn hudfix_install(http: &Http, dir: Option<String>) -> Result<Value, String>
 
     let main = game.join(HUDFIX_DLL);
     let orig = game.join(HUDFIX_ORIG);
-    // An update while set aside for PunkBuster: the original is in place, drop the old copy.
-    let _ = std::fs::remove_file(game.join(HUDFIX_OFF));
-    // Where the original comes from: already kept, the game's current dll, or the release copy.
+    // The game's own dll (only before its December 2026 update) is kept as HUDFIX_ORIG. Without
+    // one, as the game ships now, the mod is just put in.
     let keep_current = !orig.is_file() && size_of(&main).is_some_and(|s| s <= ORIGINAL_MAX);
-    let orig_download = if !orig.is_file() && !keep_current {
-        let u = latest["origUrl"].as_str().ok_or("The game's original BuildInfo dll is missing")?;
-        Some(download(http, u, 1 << 20)?)
-    } else {
-        None
-    };
+    // The release says which game it is for: "final" came with the original dll for games before
+    // the update, "2026" (the update's) without. Only the API lists assets.
+    if keep_current && latest["origUrl"].is_null() && latest["published"].is_string() {
+        return Err("This HUD fix release is for Battlefield 3's update of 10 December 2026, and your game is older. Update the game in Steam or the EA app, then install again.".into());
+    }
+    // An update while set aside for PunkBuster: drop the old copy.
+    let _ = std::fs::remove_file(game.join(HUDFIX_OFF));
 
     let direct = (|| -> std::io::Result<()> {
         if keep_current {
             std::fs::rename(&main, &orig)?;
-        } else if let Some(o) = &orig_download {
-            std::fs::write(&orig, o)?;
         }
         std::fs::write(&main, &dll)
     })();
@@ -588,9 +624,6 @@ pub fn hudfix_install(http: &Http, dir: Option<String>) -> Result<Value, String>
         let q = |p: &Path| ps_quote(&p.to_string_lossy());
         if keep_current && !orig.is_file() {
             script += &format!("Move-Item -LiteralPath {} -Destination {} -Force\n", q(&main)?, q(&orig)?);
-        } else if let Some(o) = &orig_download {
-            std::fs::write(stage.join(HUDFIX_ORIG), o).map_err(|e| e.to_string())?;
-            script += &format!("Copy-Item -LiteralPath {} -Destination {} -Force\n", q(&stage.join(HUDFIX_ORIG))?, q(&orig)?);
         }
         script += &format!("Copy-Item -LiteralPath {} -Destination {} -Force\n", q(&stage.join(HUDFIX_DLL))?, q(&main)?);
         powershell_admin(&script)?;
@@ -623,25 +656,27 @@ pub fn hudfix_uninstall(dir: Option<String>) -> Result<(), String> {
         }
         return Ok(());
     }
-    if !orig.is_file() {
-        return Err("The original dll (Engine_BuildInfo_orig.dll) is missing; verify the game files in Steam / EA app.".into());
-    }
+    // Without a kept original (the game since its December 2026 update ships no BuildInfo
+    // dll), removing the mod is deleting it.
+    let has_orig = orig.is_file();
     let direct = (|| -> std::io::Result<()> {
         if main.is_file() {
             std::fs::remove_file(&main)?;
         }
-        std::fs::rename(&orig, &main)
+        if has_orig {
+            std::fs::rename(&orig, &main)?;
+        }
+        Ok(())
     })();
     if let Err(e) = direct {
         if e.kind() != std::io::ErrorKind::PermissionDenied {
             return Err(format!("Couldn't change the game folder: {e}"));
         }
         let q = |p: &Path| ps_quote(&p.to_string_lossy());
-        let script = format!(
-            "$ErrorActionPreference = 'Stop'\nRemove-Item -LiteralPath {m} -Force -ErrorAction SilentlyContinue\nMove-Item -LiteralPath {o} -Destination {m} -Force\n",
-            m = q(&main)?,
-            o = q(&orig)?
-        );
+        let mut script = format!("$ErrorActionPreference = 'Stop'\nRemove-Item -LiteralPath {} -Force -ErrorAction SilentlyContinue\n", q(&main)?);
+        if has_orig {
+            script += &format!("Move-Item -LiteralPath {} -Destination {} -Force\n", q(&orig)?, q(&main)?);
+        }
         powershell_admin(&script)?;
     }
     if let Some(p) = marker_path() {

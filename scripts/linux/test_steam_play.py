@@ -1,8 +1,10 @@
 """Tests for the script BL Launcher writes for "Open from Steam" with Linux Steam."""
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "native/src/steam/bl-launcher-steam.sh"
@@ -45,6 +47,18 @@ class SteamPlayScriptTests(unittest.TestCase):
     def test_command_without_proton_is_unchanged(self):
         command = ["/games/native-game", PLAY, "it's \"quoted\" $HOME"]
         self.assertEqual(run(command), command)
+
+    def test_script_alone_uses_exe_next_to_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            script = Path(folder) / "bl-launcher-steam.sh"
+            shutil.copy(SCRIPT, script)
+            exe = str(Path(folder).resolve() / "bl-native.exe")
+            command = ["--verb=waitforexitandrun", "--", PROTON, "waitforexitandrun", PLAY]
+            result = subprocess.run(
+                ["sh", str(script), *PRINT, *command],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(json.loads(result.stdout), ["--verb=run", "--", PROTON, "run", exe])
 
     def test_arguments_keep_spaces_and_shell_characters(self):
         exe = "/games/odd $(dir) `x`/bl-native.exe"

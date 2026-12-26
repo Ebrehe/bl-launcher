@@ -32,10 +32,16 @@ Battlefield 3:
    `$HOME`):
 
    ```text
-   sh "/home/<you>/Games/bl-launcher/bl-launcher-steam.sh" "/home/<you>/Games/bl-launcher/bl-native.exe" %command%
+   sh "/home/<you>/Games/bl-launcher/bl-launcher-steam.sh" %command%
    ```
 
-   The quotes are needed if the folder contains spaces.
+   The script starts the `bl-native.exe` next to it, so keep both files in the
+   same folder. The quotes are needed if the folder contains spaces. If you
+   must keep the exe elsewhere, pass its path before `%command%`:
+
+   ```text
+   sh "/path/bl-launcher-steam.sh" "/path/bl-native.exe" %command%
+   ```
 3. Press **Play**. Steam runs the script on the host, which starts BL Launcher
    with Battlefield 3's own Proton, inside BF3's prefix. Sign in; WebView2
    installs into that prefix on first sign-in. Pressing Play again brings the
@@ -49,7 +55,7 @@ option above already is the setup. On Linux that setting writes a managed copy
 of the script and edits BF3's launch options, which requires closing and
 restarting Steam; it only works when BL Launcher was started outside a Steam
 session. To undo the launch option, remove the
-`sh "…/bl-launcher-steam.sh" "…/bl-native.exe" ` part from BF3's launch
+`sh "…/bl-launcher-steam.sh" ` part from BF3's launch
 options; your other launch options are kept. To change other launch options
 later, edit them in Steam directly.
 

@@ -19,29 +19,21 @@ script or Protontricks is needed.
 
 ## Steam (recommended)
 
-No Wine commands and no Python are needed. Put the two files in a folder, for
-example `~/Games/bl-launcher/`, and tell Steam to start BL Launcher before
-Battlefield 3:
+No Wine commands and no Python are needed. Put the two files in Battlefield
+3's game folder and tell Steam to start BL Launcher before Battlefield 3:
 
-1. Extract `bl-native.exe` and `bl-launcher-steam.sh` from the release into
-   `~/Games/bl-launcher/` (or any other folder; keep both files there and don't
-   move the folder afterwards).
+1. In Steam, right-click **Battlefield 3** → **Properties** → **Installed
+   Files** → **Browse** to locate the installation folder, then extract
+   `bl-native.exe` and `bl-launcher-steam.sh` from the release into it.
 2. In Steam, right-click **Battlefield 3** → **Properties** → **Launch
-   Options** and paste this, replacing `/home/<you>` with your home folder
-   (write the absolute path; Steam launch options don't reliably expand `~` or
-   `$HOME`):
+   Options** and paste this:
 
    ```text
-   sh "/home/<you>/Games/bl-launcher/bl-launcher-steam.sh" %command%
+   sh "./bl-launcher-steam.sh" %command%
    ```
 
-   The script starts the `bl-native.exe` next to it, so keep both files in the
-   same folder. The quotes are needed if the folder contains spaces. If you
-   must keep the exe elsewhere, pass its path before `%command%`:
-
-   ```text
-   sh "/path/bl-launcher-steam.sh" "/path/bl-native.exe" %command%
-   ```
+   The quotes are needed because the folder contains spaces. The script starts
+   the `bl-native.exe` from the same folder.
 3. Press **Play**. Steam runs the script on the host, which starts BL Launcher
    with Battlefield 3's own Proton, inside BF3's prefix. Sign in; WebView2
    installs into that prefix on first sign-in. Pressing Play again brings the
@@ -59,8 +51,8 @@ session. To undo the launch option, remove the
 options; your other launch options are kept. To change other launch options
 later, edit them in Steam directly.
 
-The launcher self-updates its exe in place (Settings → BL Launcher). If you
-move the folder, update the paths in BF3's launch options as well.
+The launcher self-updates its exe in place (Settings → BL Launcher). If the
+game folder moves, update the path in BF3's launch options as well.
 
 ## Lutris
 

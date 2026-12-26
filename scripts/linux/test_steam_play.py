@@ -60,6 +60,17 @@ class SteamPlayScriptTests(unittest.TestCase):
             )
             self.assertEqual(json.loads(result.stdout), ["--verb=run", "--", PROTON, "run", exe])
 
+    def test_script_alone_from_the_game_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            shutil.copy(SCRIPT, Path(folder) / "bl-launcher-steam.sh")
+            exe = str(Path(folder).resolve() / "bl-native.exe")
+            command = ["--verb=waitforexitandrun", "--", PROTON, "waitforexitandrun", PLAY]
+            result = subprocess.run(
+                ["sh", "./bl-launcher-steam.sh", *PRINT, *command],
+                cwd=folder, capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(json.loads(result.stdout), ["--verb=run", "--", PROTON, "run", exe])
+
     def test_arguments_keep_spaces_and_shell_characters(self):
         exe = "/games/odd $(dir) `x`/bl-native.exe"
         command = ["--verb=waitforexitandrun", "--", PROTON, "waitforexitandrun", PLAY]

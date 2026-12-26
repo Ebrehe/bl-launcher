@@ -26,7 +26,7 @@ enum Auth {
     Checking,
     SignedIn(Box<Session>),
     SignedOut(String),
-    SigningIn,
+    SigningIn(String),
 }
 
 #[derive(Default)]
@@ -334,7 +334,7 @@ impl App {
             let mut result = session::load_cookies()
                 .ok_or_else(|| "Not signed in".to_string())
                 .and_then(|c| session::check(&http, &c));
-            if result.is_err() && silent_login && run_login(true).is_ok() {
+            if result.is_err() && silent_login && run_login(true, &|_| {}).is_ok() {
                 result = session::load_cookies()
                     .ok_or_else(|| "Not signed in".to_string())
                     .and_then(|c| session::check(&http, &c));
@@ -349,11 +349,15 @@ impl App {
 
     fn sign_in(&self, ctx: &egui::Context) {
         let (auth, ctx2) = (self.auth.clone(), ctx.clone());
-        *auth.lock().unwrap() = Auth::SigningIn;
+        *auth.lock().unwrap() = Auth::SigningIn("Preparing sign-in…".into());
         let me = self.auth.clone();
         let ctx3 = ctx.clone();
         std::thread::spawn(move || {
-            let result = run_login(false);
+            let progress = |message: &str| {
+                *me.lock().unwrap() = Auth::SigningIn(message.into());
+                ctx2.request_repaint();
+            };
+            let result = run_login(false, &progress);
             ctx2.request_repaint();
             if let Err(error) = result {
                 *me.lock().unwrap() = Auth::SignedOut(error);
@@ -1067,8 +1071,12 @@ fn progress(shared: Arc<Mutex<Shared>>, ctx: egui::Context, name: String, gen: u
     }
 }
 
-/// Runs the sign-in window (this exe with --login) and waits for it.
-fn run_login(silent: bool) -> Result<(), String> {
+/// Runs the sign-in window (this exe with --login) and waits for it. On Wine, an interactive
+/// sign-in also installs WebView2 into the prefix on first use, so no setup script is needed.
+fn run_login(silent: bool, progress: &dyn Fn(&str)) -> Result<(), String> {
+    if !silent && crate::wine::active() {
+        crate::login::ensure_runtime(progress)?;
+    }
     let me = std::env::current_exe().map_err(|e| format!("Couldn't locate the sign-in executable: {e}"))?;
     let mut cmd = std::process::Command::new(me);
     cmd.arg("--login");
@@ -1324,9 +1332,9 @@ impl crate::window::App for App {
                             ui.spinner();
                             ui.label(RichText::new("Checking session…").color(DIM));
                         }
-                        Auth::SigningIn => {
+                        Auth::SigningIn(status) => {
                             ui.spinner();
-                            ui.label(RichText::new("Sign-in window open…").color(DIM));
+                            ui.label(RichText::new(status).color(DIM));
                         }
                         Auth::SignedOut(why) => {
                             if ui

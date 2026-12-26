@@ -4,6 +4,8 @@
 //! `--login --silent`: hidden; succeeds without the user if EA still remembers the sign-in
 //! (exit 0), otherwise exits 2 so the launcher can ask the user to sign in.
 
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use tao::event::{Event, StartCause, WindowEvent};
@@ -40,6 +42,106 @@ const LOGIN_URL: &str = "https://accounts.ea.com/connect/auth?locale=en_US&state
 &redirect_uri=https%3A%2F%2Fbattlelog.battlefield.com%2Fsso%2F%3Ftokentype%3Dcode\
 &response_type=code&client_id=battlelog&display=web%2Flogin";
 
+const WEBVIEW2_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+
+/// True when the Evergreen WebView2 Runtime is installed in this Wine/Windows prefix.
+fn runtime_installed() -> bool {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+    const CLIENT: &str = r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        let hk = winreg::RegKey::predef(root);
+        for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+            if let Ok(key) = hk.open_subkey_with_flags(CLIENT, KEY_READ | view) {
+                if let Ok(pv) = key.get_value::<String, _>("pv") {
+                    if !pv.is_empty() && pv != "0.0.0.0" {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+        let Some(root) = std::env::var_os(var) else { continue };
+        let dir = PathBuf::from(root).join("Microsoft").join("EdgeWebView").join("Application");
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        if entries.flatten().any(|e| e.path().join("msedgewebview2.exe").is_file()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn download_installer(path: &Path) -> Result<(), String> {
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(session::UA)
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|e| format!("Couldn't start the sign-in runtime download: {e}"))?;
+    let mut response = client
+        .get(WEBVIEW2_URL)
+        .send()
+        .map_err(|e| format!("Couldn't download the sign-in runtime: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("Couldn't download the sign-in runtime (HTTP {}).", response.status()));
+    }
+    let mut file = std::fs::File::create(path)
+        .map_err(|e| format!("Couldn't save the sign-in runtime: {e}"))?;
+    std::io::copy(&mut response, &mut file)
+        .map_err(|e| format!("Couldn't download the sign-in runtime: {e}"))?;
+    Ok(())
+}
+
+/// Provisions Microsoft Edge WebView2 inside the Wine prefix the first time sign-in needs it,
+/// reproducing Winetricks' webview2 recipe (exit-code handling, EdgeUpdate service and Windows
+/// version overrides). Without this, launching the exe directly under Proton leaves WebView2
+/// missing and the sign-in window cannot be created.
+pub fn ensure_runtime(progress: &dyn Fn(&str)) -> Result<(), String> {
+    if runtime_installed() {
+        return Ok(());
+    }
+    let dir = session::data_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Couldn't create the sign-in data folder: {e}"))?;
+    let installer = dir.join("MicrosoftEdgeWebview2Setup.exe");
+    progress("Downloading the Microsoft Edge WebView2 runtime…");
+    if let Err(e) = download_installer(&installer) {
+        let _ = std::fs::remove_file(&installer);
+        return Err(e);
+    }
+    progress("Installing the sign-in runtime (first time only)…");
+    let status = Command::new(&installer)
+        .args(["/silent", "/install"])
+        .status()
+        .map_err(|e| format!("Couldn't run the WebView2 installer: {e}"))?;
+    let code = status.code().unwrap_or(-1);
+    // 105/194/236 mean "installed; restart requested", which is fine here.
+    if !matches!(code, 0 | 105 | 194 | 236) {
+        let _ = std::fs::remove_file(&installer);
+        return Err(format!("The WebView2 installer failed (exit code {code})."));
+    }
+    // Winetricks webview2 workarounds: keep EdgeUpdate manual and run msedgewebview2 as Win7.
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE};
+    if let Ok(key) = winreg::RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(r"System\CurrentControlSet\Services\edgeupdate", KEY_SET_VALUE)
+    {
+        let _ = key.set_value("Start", &3u32);
+    }
+    if let Ok((key, _)) = winreg::RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(r"Software\Wine\AppDefaults\msedgewebview2.exe")
+    {
+        let _ = key.set_value("Version", &"win7");
+    }
+    std::thread::sleep(Duration::from_secs(5));
+    use std::os::windows::process::CommandExt;
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/IM", "MicrosoftEdgeUpdate.exe"])
+        .creation_flags(0x0800_0000)
+        .status();
+    let _ = std::fs::remove_file(&installer);
+    progress("Opening the sign-in window…");
+    Ok(())
+}
+
 fn profile_dir() -> std::path::PathBuf {
     let tauri = std::env::var_os("LOCALAPPDATA")
         .map(|p| std::path::PathBuf::from(p).join("com.bl.launcher"));
@@ -74,7 +176,9 @@ pub fn run(silent: bool) -> ! {
                 }),
         )
         .with_inner_size(tao::dpi::LogicalSize::new(980.0, 760.0))
-        .with_visible(!silent)
+        // Stay hidden until the WebView exists, so a missing/failed runtime never flashes a
+        // blank window before reporting the error.
+        .with_visible(false)
         .build(&event_loop)
         .unwrap_or_else(|e| init_failed(3, "Couldn't create the sign-in window", e));
     // EA's "remember me" cookie makes later sign-ins silent. The Tauri launcher's WebView2
@@ -86,6 +190,9 @@ pub fn run(silent: bool) -> ! {
         .build(&window)
         .unwrap_or_else(|e| init_failed(4,
             "Couldn't create the sign-in WebView. Install Microsoft Edge WebView2 Runtime in the same Windows/Wine environment as BL Launcher", e));
+    if !silent {
+        window.set_visible(true);
+    }
     let http = session::http();
     let started = Instant::now();
     let mut last_check = Instant::now() - Duration::from_secs(10);

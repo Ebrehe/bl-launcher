@@ -2,7 +2,7 @@
 
 A desktop launcher for **Battlefield 3 (PC)** that replaces the Battlelog website.
 Built for Windows; Linux users can run the Windows executable through BF3's
-Steam/Proton prefix using the [Linux guide](docs/linux.md).
+Steam/Proton prefix or a Lutris/Wine prefix using the [Linux guide](docs/linux.md).
 
 The launcher talks to Battlelog over plain HTTP (the same requests Battlelog's own JavaScript makes) and draws its window natively with [egui](https://github.com/emilk/egui) on the CPU, so it uses about 25–40 MB of memory and no GPU. A WebView is only opened to sign in to EA.
 
@@ -39,7 +39,7 @@ Get `bl-native.exe` from the [latest release](https://github.com/Ebrehe/bl-launc
 
 You need Battlefield 3 in the EA app (Steam or EA copy) and an EA account with a BF3 soldier.
 
-On Linux, start with the [Proton setup, WebView2 login and troubleshooting guide](docs/linux.md).
+On Linux, start with the [Proton/Lutris setup and troubleshooting guide](docs/linux.md).
 
 ## Building
 

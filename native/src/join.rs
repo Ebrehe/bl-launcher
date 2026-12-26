@@ -417,7 +417,7 @@ pub fn start_offline_campaign(mut report: impl FnMut(Progress)) {
 }
 
 fn run_offline_campaign(report: &mut impl FnMut(Progress)) -> Result<(), String> {
-    let steam_copy = !crate::wine::active() && crate::tools::steam_install(&crate::settings_page::custom_dir());
+    let steam_copy = !crate::wine::active() && crate::instance::current_source() == Some(crate::instance::Source::Steam);
     if steam_copy && !process_running("steam.exe") {
         report(Progress::Step("Starting Steam…".into()));
         let steam = crate::steam::steam_exe().ok_or("Steam isn't installed, and this Battlefield 3 is the Steam copy")?;
@@ -632,6 +632,10 @@ pub(crate) fn kill_process(exe: &str) {
 /// After the game exits, the EA app's EASteamLauncher.exe lingers a few seconds and swallows
 /// a launch sent meanwhile (the join then hangs at "Initializing").
 fn wait_for_ea_steam_launcher() {
+    // EASteamLauncher only exists for the Steam copy; EA Play launches go straight to bf3.exe.
+    if crate::instance::current_source().is_some_and(|s| s != crate::instance::Source::Steam) {
+        return;
+    }
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline && ["EASteamLauncher.exe", "bf3.exe", "BF3WebHelper.exe"].iter().any(|e| process_running(e)) {
         std::thread::sleep(Duration::from_millis(500));
@@ -717,7 +721,8 @@ fn launch_with_recovery(cmd: &str, report: &mut impl FnMut(Progress)) -> Result<
 
 fn launch(cmd: &str) -> Result<(), String> {
     let ea = game::client(Duration::from_secs(30)).ok_or("Couldn't reach the EA app")?;
-    let (offer, _) = game::main_offer().ok_or("The EA app isn't running or Battlefield 3 isn't installed in it")?;
+    let instance = crate::instance::current();
+    let (offer, _) = game::offer_for(instance.as_ref(), Duration::from_secs(5)).ok_or("The EA app isn't running or Battlefield 3 isn't installed in it")?;
     // Percent-encoded by hand: \`.query()\` writes spaces as '+', which the EA app passes to
     // the game literally ("-webMode+MP…"), and the game then stays in its menu.
     let resp = ea

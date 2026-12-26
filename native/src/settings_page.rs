@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use egui::{Color32, RichText};
 use serde_json::Value;
 
+use crate::instance::{self, Source};
 use crate::session;
 use crate::tools;
 
@@ -19,25 +20,20 @@ fn settings_file() -> std::path::PathBuf {
     session::data_dir().join("settings.json")
 }
 
-/// The game folder the user typed in Settings (None: use the registry's).
+/// The selected instance's game folder (legacy callers that only need the path).
 pub fn custom_dir() -> Option<String> {
-    let v: Value = std::fs::read_to_string(settings_file()).ok().and_then(|t| serde_json::from_str(&t).ok())?;
-    v["gameDir"].as_str().map(String::from).filter(|s| !s.trim().is_empty())
+    instance::current_dir()
 }
 
 fn set_custom_dir(dir: Option<&str>) {
-    let mut v: Value = std::fs::read_to_string(settings_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_else(|| serde_json::json!({}));
-    if !v.is_object() {
-        v = serde_json::json!({});
-    }
     match dir.map(str::trim).filter(|d| !d.is_empty()) {
-        Some(d) => v["gameDir"] = Value::String(d.to_string()),
+        Some(d) => {
+            let _ = instance::set_manual_dir(d);
+        }
         None => {
-            v.as_object_mut().unwrap().remove("gameDir");
+            let _ = instance::reset_auto();
         }
     }
-    let _ = std::fs::create_dir_all(session::data_dir());
-    let _ = std::fs::write(settings_file(), v.to_string());
 }
 
 fn read_settings() -> Value {
@@ -87,6 +83,7 @@ fn short_date(s: &str) -> String {
 #[derive(Default)]
 struct State {
     info: Option<Value>,
+    instances: Option<instance::Snapshot>,
     steam: Option<Value>,
     latest: Option<Result<Value, String>>,
     cache: (u64, usize),
@@ -99,11 +96,12 @@ pub struct Page {
     state: Arc<Mutex<State>>,
     dir_input: String,
     loaded: bool,
+    dir_loaded: bool,
 }
 
 impl Page {
     pub fn new() -> Self {
-        Page { state: Arc::default(), dir_input: custom_dir().unwrap_or_default(), loaded: false }
+        Page { state: Arc::default(), dir_input: String::new(), loaded: false, dir_loaded: false }
     }
 
     fn load(&self, ctx: &egui::Context) {
@@ -111,10 +109,13 @@ impl Page {
         state.lock().unwrap().loading = true;
         let need_latest = state.lock().unwrap().latest.is_none();
         std::thread::spawn(move || {
-            let info = tools::game_tools_status(custom_dir()).ok();
+            let snap = instance::snapshot();
+            let dir = snap.selected_instance().map(|i| i.game_dir.clone());
+            let info = tools::game_tools_status(dir).ok();
             let steam = crate::steam::steam_launch_status();
             {
                 let mut s = state.lock().unwrap();
+                s.instances = Some(snap);
                 s.info = info;
                 s.steam = Some(steam);
                 s.cache = cache_size();
@@ -150,9 +151,12 @@ impl Page {
                     Err(e) => (e, false),
                 });
             }
-            let info = tools::game_tools_status(custom_dir()).ok();
+            let snap = instance::snapshot();
+            let dir = snap.selected_instance().map(|i| i.game_dir.clone());
+            let info = tools::game_tools_status(dir).ok();
             let steam = crate::steam::steam_launch_status();
             let mut s = state.lock().unwrap();
+            s.instances = Some(snap);
             s.info = info;
             s.steam = Some(steam);
             s.cache = cache_size();
@@ -169,10 +173,20 @@ impl Page {
             self.loaded = true;
             self.load(ctx);
         }
-        let (info, latest, cache, loading, busy, message, steam) = {
+        let (info, instances, latest, cache, loading, busy, message, steam) = {
             let s = self.state.lock().unwrap();
-            (s.info.clone(), s.latest.clone(), s.cache, s.loading, s.busy, s.message.clone(), s.steam.clone())
+            (s.info.clone(), s.instances.clone(), s.latest.clone(), s.cache, s.loading, s.busy, s.message.clone(), s.steam.clone())
         };
+        if !self.dir_loaded {
+            if let Some(snap) = &instances {
+                if self.dir_input.trim().is_empty() {
+                    if let Some(inst) = snap.selected_instance() {
+                        self.dir_input = inst.game_dir.clone();
+                    }
+                }
+                self.dir_loaded = true;
+            }
+        }
         if busy.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
         }
@@ -256,6 +270,62 @@ impl Page {
                     }
                 });
 
+                // ---- game instances
+                let snap = instances.as_ref();
+                let selected = snap.and_then(|s| s.selected_instance());
+                let selected_source = selected.map(|i| i.source);
+                let host_label = snap.map(|s| s.host.label()).unwrap_or("");
+                let mut pick: Option<String> = None;
+                section(ui, "Game instance", (!host_label.is_empty()).then_some((host_label, DIM)), |ui| {
+                    match snap {
+                        Some(s) if !s.instances.is_empty() => {
+                            let current_name = s.selected_instance().map(|i| i.name.clone()).unwrap_or_else(|| "Choose…".into());
+                            egui::ComboBox::from_id_salt("game-instance").width(360.0).selected_text(current_name).show_ui(ui, |ui| {
+                                for inst in &s.instances {
+                                    let label = format!("{} · {}", inst.name, inst.source.label());
+                                    if ui.selectable_label(s.selected.as_deref() == Some(inst.id.as_str()), label).clicked() {
+                                        pick = Some(inst.id.clone());
+                                    }
+                                }
+                            });
+                            if let Some(inst) = s.selected_instance() {
+                                ui.label(RichText::new(format!("{} · {}", inst.source.label(), s.host.label())).color(DIM).size(12.0));
+                                ui.label(RichText::new(format!("Folder: {}", inst.game_dir)).color(DIM).size(12.0));
+                                if let Some(prefix) = &inst.prefix {
+                                    ui.label(RichText::new(format!("Prefix: {prefix}")).color(DIM).size(12.0));
+                                }
+                                if let Some(offer) = &inst.offer_id {
+                                    ui.label(RichText::new(format!("EA offer: {offer}")).color(DIM).size(12.0));
+                                }
+                                ui.label(RichText::new(format!("Instance ID: {}", inst.id)).color(DIM).size(11.0));
+                            }
+                        }
+                        Some(_) => {
+                            ui.label(RichText::new("No Battlefield 3 instance found. Rescan, or pick a folder below.").color(DIM));
+                        }
+                        None => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Detecting Battlefield 3 instances…");
+                            });
+                        }
+                    }
+                    if btn(ui, "rescan", "Rescan", "Scanning…", false, true) {
+                        self.run(ctx, "rescan", || {
+                            let s = instance::refresh();
+                            Ok(format!("Found {} game folder(s).", s.instances.len()))
+                        });
+                    }
+                    ui.label(RichText::new("Copies are found in the registry, EA app offers, Steam libraries and Lutris configs. The folder below adds one manually.").color(DIM).size(12.0));
+                });
+                if let Some(id) = pick {
+                    let _ = instance::select(&id);
+                    if let Some(inst) = instances.as_ref().and_then(|s| s.instances.iter().find(|i| i.id == id)) {
+                        self.dir_input = inst.game_dir.clone();
+                    }
+                    self.load(ctx);
+                }
+
                 // ---- game folder
                 section(ui, "Battlefield 3 folder", None, |ui| {
                     match &info {
@@ -265,7 +335,7 @@ impl Page {
                                 if let Some(v) = i["version"].as_str() {
                                     ui.label(RichText::new(format!("· v{v}")).color(DIM));
                                 }
-                                if custom_dir().is_none() {
+                                if selected_source.is_some_and(|s| s != Source::Manual) {
                                     ui.label(RichText::new("· detected automatically").color(DIM));
                                 }
                             });
@@ -283,9 +353,9 @@ impl Page {
                             set_custom_dir(Some(&self.dir_input));
                             self.load(ctx);
                         }
-                        if custom_dir().is_some() && ui.button("Auto-detect").clicked() {
-                            set_custom_dir(None);
-                            self.dir_input.clear();
+                        if ui.button("Auto-detect").clicked() {
+                            let s = instance::reset_auto();
+                            self.dir_input = s.selected_instance().map(|i| i.game_dir.clone()).unwrap_or_default();
                             self.load(ctx);
                         }
                         if found && ui.button("Open folder").clicked() {
@@ -295,7 +365,7 @@ impl Page {
                 });
 
                 // ---- start the EA app / Steam
-                let steam_copy = found && !crate::wine::active() && info.as_ref().and_then(|i| i["dir"].as_str()).is_some_and(|d| d.to_ascii_lowercase().contains(r"\steamapps\common\"));
+                let steam_copy = found && !crate::wine::active() && selected_source == Some(Source::Steam);
                 let mut on = start_clients();
                 section(ui, "On start", Some(if on { ("On", GOOD) } else { ("Off", DIM) }), |ui| {
                     let what = if steam_copy { "Start Steam and the EA app when BL Launcher opens" } else { "Start the EA app when BL Launcher opens" };
@@ -312,7 +382,11 @@ impl Page {
                     }).color(DIM).size(12.0));
                 });
 
-                // ---- Steam
+                // ---- Steam (only for the Steam copy)
+                let steam_instance = snap.map_or(true, |s| {
+                    s.selected_instance().map_or(s.host != instance::Host::LutrisWine, |i| i.source == Source::Steam)
+                });
+                if steam_instance {
                 let sl = steam.unwrap_or(Value::Null);
                 let has_steam = sl["steam"].as_bool() == Some(true);
                 let has_account = sl["account"].as_bool() == Some(true);
@@ -338,7 +412,7 @@ impl Page {
                     // Steam started BL Launcher's Wine (Play): closing Steam would close it too.
                     let in_session = running && sl["session"].as_bool() == Some(true);
                     if in_session {
-                        ui.colored_label(BAD, "Steam started BL Launcher, so it can't close and restart Steam for this change. Exit Steam, start BL Launcher outside Steam (docs/linux.md) and change it there.");
+                        ui.colored_label(BAD, "Steam started BL Launcher, so it can't close and restart Steam for this change. To change or remove the launch option, edit Battlefield 3's launch options in Steam, or exit Steam and start BL Launcher outside Steam (docs/linux.md).");
                     }
                     let own = sl["own"].as_str().map(|o| format!(" ({})", if o.is_empty() { "none" } else { o })).unwrap_or_default();
                     let what = if linux { "run a small script that starts this exe with Battlefield 3's Proton" } else { "start this exe" };
@@ -352,6 +426,7 @@ impl Page {
                         self.run(ctx, "steam", || crate::steam::steam_launch_setup(true));
                     }
                 });
+                }
 
                 // ---- hudfix
                 let h = info.as_ref().map(|i| i["hudfix"].clone()).unwrap_or(Value::Null);

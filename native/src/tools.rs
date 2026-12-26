@@ -34,35 +34,126 @@ const PBSETUP_SHA256: &str = "0312DEFA0CB061AF2C1A141734D405FF8EBDCD6B4419D31DD7
 
 /* ---------- helpers ---------- */
 
-fn registry_dir() -> Option<PathBuf> {
-    use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
-    let hklm = winreg::RegKey::predef(HKEY_LOCAL_MACHINE);
-    for flag in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
-        if let Ok(key) = hklm.open_subkey_with_flags(BF3_KEY, KEY_READ | flag) {
-            if let Ok(dir) = key.get_value::<String, _>("Install Dir") {
-                let p = PathBuf::from(dir.trim_end_matches(['\\', '/']));
-                if p.join("bf3.exe").is_file() {
-                    return Some(p);
+/// All install folders the Battlefield 3 registry keys point at (HKLM/HKCU, 32/64-bit).
+pub fn registry_candidates() -> Vec<PathBuf> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+    let mut out = Vec::new();
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        let hive = winreg::RegKey::predef(root);
+        for flag in [KEY_WOW64_32KEY, KEY_WOW64_64KEY] {
+            if let Ok(key) = hive.open_subkey_with_flags(BF3_KEY, KEY_READ | flag) {
+                if let Ok(dir) = key.get_value::<String, _>("Install Dir") {
+                    let p = PathBuf::from(dir.trim_end_matches(['\\', '/']));
+                    if p.join("bf3.exe").is_file() && !out.iter().any(|q: &PathBuf| crate::instance::path_key(&q.to_string_lossy()) == crate::instance::path_key(&p.to_string_lossy())) {
+                        out.push(p);
+                    }
                 }
             }
         }
     }
-    None
+    out
 }
 
-/// Proton/Protontricks provide the Steam library path even when the Wine
-/// registry's install path is stale. Z: is Wine's host filesystem mapping.
-fn steam_dir() -> Option<PathBuf> {
-    ["STEAM_COMPAT_INSTALL_PATH", "STEAM_APP_PATH"].into_iter().find_map(|name| {
-        let path = std::env::var(name).ok()?;
-        let path = if path.starts_with('/') { format!("Z:{}", path.replace('/', "\\")) } else { path };
-        let path = PathBuf::from(path);
-        path.join("bf3.exe").is_file().then_some(path)
-    })
+fn unvdf(s: &str) -> String {
+    s.replace("\\\\", "\\")
+}
+
+/// Steam library candidates: Proton's env vars, the usual Steam roots (Windows and Wine),
+/// and every library listed in `libraryfolders.vdf`.
+pub fn steam_candidates() -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut add = |p: PathBuf| {
+        if p.join("bf3.exe").is_file() && !out.iter().any(|q| crate::instance::path_key(&q.to_string_lossy()) == crate::instance::path_key(&p.to_string_lossy())) {
+            out.push(p);
+        }
+    };
+    for name in ["STEAM_COMPAT_INSTALL_PATH", "STEAM_APP_PATH"] {
+        if let Ok(path) = std::env::var(name) {
+            let path = path.trim();
+            if path.starts_with('/') {
+                if let Some(dos) = crate::wine::dos_path(path) {
+                    add(dos);
+                }
+            } else if !path.is_empty() {
+                add(PathBuf::from(path));
+            }
+        }
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for var in ["STEAM_PATH", "ProgramFiles(x86)", "ProgramFiles"] {
+        let Ok(base) = std::env::var(var) else { continue };
+        let base = PathBuf::from(base);
+        if var == "STEAM_PATH" {
+            roots.push(base);
+        } else {
+            roots.push(base.join("Steam"));
+        }
+    }
+    if crate::wine::active() {
+        if let Some(home) = crate::wine::home() {
+            for rel in ["/.steam/steam", "/.steam/root", "/.local/share/Steam", "/.var/app/com.valvesoftware.Steam/.local/share/Steam"] {
+                if let Some(dos) = crate::wine::dos_path(&format!("{home}{rel}")) {
+                    roots.push(dos);
+                }
+            }
+        }
+    }
+    for root in &roots {
+        add(root.join(r"steamapps\common\Battlefield 3"));
+        let vdf = root.join(r"steamapps\libraryfolders.vdf");
+        let Ok(text) = std::fs::read_to_string(vdf) else { continue };
+        for line in text.lines() {
+            let t = line.trim();
+            let Some(rest) = t.strip_prefix("\"path\"") else { continue };
+            let rest = rest.trim_start().trim_start_matches('"');
+            let Some(end) = rest.find('"') else { continue };
+            let value = unvdf(&rest[..end]);
+            let path = if value.starts_with('/') {
+                crate::wine::dos_path(&value)
+            } else {
+                Some(PathBuf::from(value))
+            };
+            if let Some(path) = path {
+                add(path.join(r"steamapps\common\Battlefield 3"));
+            }
+        }
+    }
+    out
+}
+
+/// Conventional EA App / Origin install folders in the current Windows/Wine prefix.
+pub fn conventional_candidates() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Ok(p) = std::env::var(var) {
+            if !p.trim().is_empty() {
+                roots.push(PathBuf::from(p));
+            }
+        }
+    }
+    if crate::wine::active() {
+        if let Some(prefix) = crate::instance::current_prefix() {
+            let dos = if prefix.starts_with('/') { crate::wine::dos_path(&prefix) } else { Some(PathBuf::from(prefix)) };
+            if let Some(dos) = dos {
+                roots.push(dos.join(r"drive_c\Program Files (x86)"));
+                roots.push(dos.join(r"drive_c\Program Files"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for root in roots {
+        for rel in [r"EA Games\Battlefield 3", r"Origin Games\Battlefield 3", r"Electronic Arts\Battlefield 3"] {
+            let p = root.join(rel);
+            if p.join("bf3.exe").is_file() && !out.iter().any(|q: &PathBuf| crate::instance::path_key(&q.to_string_lossy()) == crate::instance::path_key(&p.to_string_lossy())) {
+                out.push(p);
+            }
+        }
+    }
+    out
 }
 
 fn detected_dir() -> Option<PathBuf> {
-    registry_dir().or_else(steam_dir)
+    crate::instance::current_dir().map(PathBuf::from).filter(|p| p.join("bf3.exe").is_file())
 }
 
 /// The game folder: the one the user picked (must contain bf3.exe), else the registry's.
@@ -821,11 +912,6 @@ pub fn open_game_folder(dir: Option<String>) -> Result<(), String> {
     Command::new("explorer.exe").arg(&game).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// The game was installed through Steam: its folder is in a Steam library.
-pub fn steam_install(dir: &Option<String>) -> bool {
-    game_dir(dir).is_ok_and(|p| p.to_string_lossy().to_ascii_lowercase().contains(r"\steamapps\common\"))
-}
-
 /// At launcher start: the EA app, and Steam first for the Steam copy (the EA app starts that
 /// one through Steam), both in the background so the first join doesn't wait for them.
 /// Under Wine, Steam is the Linux client (the prefix's steam.exe is Proton's helper), so only
@@ -833,7 +919,8 @@ pub fn steam_install(dir: &Option<String>) -> bool {
 pub fn start_clients(dir: Option<String>) {
     use crate::join::process_running;
     let wine = crate::wine::active();
-    if !wine && steam_install(&dir) && !process_running("steam.exe") {
+    let steam_copy = !wine && crate::instance::source_for_dir(dir.as_deref()) == crate::instance::Source::Steam;
+    if steam_copy && !process_running("steam.exe") {
         if let Some(steam) = crate::steam::steam_exe() {
             let _ = Command::new(steam).arg("-silent").spawn();
         }

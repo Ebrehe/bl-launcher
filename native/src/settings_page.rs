@@ -412,7 +412,7 @@ impl Page {
                     // Steam started BL Launcher's Wine (Play): closing Steam would close it too.
                     let in_session = running && sl["session"].as_bool() == Some(true);
                     if in_session {
-                        ui.colored_label(BAD, "Steam started BL Launcher, so it can't close and restart Steam for this change. Exit Steam, start BL Launcher outside Steam (docs/linux.md) and change it there.");
+                        ui.colored_label(BAD, "Steam started BL Launcher, so it can't close and restart Steam for this change. To change or remove the launch option, edit Battlefield 3's launch options in Steam, or exit Steam and start BL Launcher outside Steam (docs/linux.md).");
                     }
                     let own = sl["own"].as_str().map(|o| format!(" ({})", if o.is_empty() { "none" } else { o })).unwrap_or_default();
                     let what = if linux { "run a small script that starts this exe with Battlefield 3's Proton" } else { "start this exe" };

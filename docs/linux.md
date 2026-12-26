@@ -1,61 +1,111 @@
 # Linux / Steam / Proton / Lutris
 
-Run BL Launcher inside a Wine prefix that has Battlefield 3 and the EA App
-installed. For Steam, use BF3's Proton prefix (AppID `1238820`); for Lutris or
-plain Wine, use the same prefix where your EA Play / Origin copy is installed.
+BL Launcher is a Windows executable (`bl-native.exe`) and runs inside the Wine
+prefix that has Battlefield 3 and the EA App installed. On Linux that is either
+Battlefield 3's Steam/Proton prefix (AppID `1238820`) or the Lutris/Wine prefix
+where your EA Play copy is installed.
 
 ## Requirements
 
 - Battlefield 3 launched once, with EA App installed and an EA login that works.
-- For Steam/Proton: Python 3.9+ and
-  [Protontricks](https://github.com/Matoking/protontricks#installation).
 - `bl-native.exe` from a release or built as shown below.
+- For the Steam setup: `bl-launcher-steam.sh` from this repository
+  ([`native/src/steam/bl-launcher-steam.sh`](../native/src/steam/bl-launcher-steam.sh)).
 
-With Flatpak Protontricks, allow access to your Steam library and the folder
-containing `bl-native.exe`.
+The first sign-in downloads and installs WebView2 into the prefix
+automatically, with progress shown in the status line; no separate setup
+script or Protontricks is needed.
 
-## Launch
+## Steam (recommended)
+
+No Wine commands and no Python are needed. Put the two files in a folder, for
+example `~/Games/bl-launcher/`, and tell Steam to start BL Launcher before
+Battlefield 3:
+
+1. Extract `bl-native.exe` and `bl-launcher-steam.sh` into
+   `~/Games/bl-launcher/` (or any other folder; keep both files there and don't
+   move the folder afterwards).
+2. In Steam, right-click **Battlefield 3** → **Properties** → **Launch
+   Options** and paste this, replacing `/home/<you>` with your home folder
+   (write the absolute path; Steam launch options don't reliably expand `~` or
+   `$HOME`):
+
+   ```text
+   sh "/home/<you>/Games/bl-launcher/bl-launcher-steam.sh" "/home/<you>/Games/bl-launcher/bl-native.exe" %command%
+   ```
+
+   The quotes are needed if the folder contains spaces.
+3. Press **Play**. Steam runs the script on the host, which starts BL Launcher
+   with Battlefield 3's own Proton, inside BF3's prefix. Sign in; WebView2
+   installs into that prefix on first sign-in. Pressing Play again brings the
+   launcher to the front.
+4. Join a server from BL Launcher as usual. Game starts that come through
+   Steam (for example a server join from Battlelog) keep their arguments and
+   start Battlefield 3 directly.
+
+Settings → **Open from Steam** is not needed with this setup; the launch
+option above already is the setup. On Linux that setting writes a managed copy
+of the script and edits BF3's launch options, which requires closing and
+restarting Steam; it only works when BL Launcher was started outside a Steam
+session. To undo the launch option, remove the
+`sh "…/bl-launcher-steam.sh" "…/bl-native.exe" ` part from BF3's launch
+options; your other launch options are kept. To change other launch options
+later, edit them in Steam directly.
+
+The launcher self-updates its exe in place (Settings → BL Launcher). If you
+move the folder, update the paths in BF3's launch options as well.
+
+## Lutris
+
+Lutris starts the executable directly in the prefix, so there is no helper
+script, no launch options and no `Open from Steam` setting to deal with.
+
+1. Extract `bl-native.exe` somewhere Lutris can read, for example
+   `~/Games/bl-launcher/bl-native.exe` (keep it under your home folder for
+   Flatpak Lutris).
+2. In Lutris, click **+** → **Add locally installed game**:
+   - **Game info**: name it `BL Launcher`, **Runner: Wine**.
+   - **Game options**: **Executable** `~/Games/bl-launcher/bl-native.exe`,
+     **Arguments** empty, **Wine prefix**: Battlefield 3's prefix (open the
+     BF3 entry's configuration to copy it), **Wine version**: the same runner
+     that runs Battlefield 3.
+3. Save and start the BL Launcher entry. The first sign-in installs WebView2
+   into that prefix automatically.
+4. In **Settings → Game instance**, pick the Battlefield 3 copy if it isn't
+   selected already. EA App must be installed and signed in in that prefix;
+   BL Launcher starts BF3 through EA App. Joining a server starts the game.
+
+Keeping BL Launcher as its own Lutris entry leaves BF3's entry untouched as a
+fallback. If you prefer BF3's existing entry to open the launcher, set that
+entry's **Executable** to `bl-native.exe` while keeping its prefix and Wine
+version. If a Lutris copy doesn't start through EA App, start BF3 once from
+its own Lutris entry (or start EA App in the prefix) and sign in there first.
+
+**Open from Steam** is only shown for a Steam instance; Lutris has no
+equivalent setting.
+
+## Plain Wine and the Python helper (fallback)
+
+For plain Wine prefixes, or when you can't or don't want to use the Steam
+launch option or a Lutris entry, `scripts/linux/proton.py` starts
+`bl-native.exe` in Steam's BF3 prefix. It needs Python 3.9+ and
+[Protontricks](https://github.com/Matoking/protontricks#installation):
 
 ```sh
 python3 scripts/linux/proton.py --exe "/path/to/bl-native.exe"
 ```
 
-Click **Sign in**. The first sign-in automatically downloads and installs
-WebView2 into BF3's prefix, with progress shown in the status line; no separate
-setup script is needed. Sign-in errors are saved to
-`%LOCALAPPDATA%\com.bl.launcher.native\login-error.txt`.
+With Flatpak Protontricks, allow access to your Steam library and the folder
+containing `bl-native.exe`.
 
-If Steam opens Battlelog without EA App, use these BF3 launch options:
+The same helper can also be used as a one-time Steam launch option (older
+setup, still works):
 
 ```text
 python3 "/path/to/bl-launcher/scripts/linux/proton.py" --steam-command %command%
 ```
 
-## Play in Steam
-
-Use this for the Steam copy. Start the launcher as above (not through Steam),
-then enable **Settings → Open from Steam**. The launcher edits BF3's launch
-options and restarts Steam. To undo it, disable the setting or remove the
-`sh "…/bl-launcher-steam.sh" "…"` part from BF3's launch options.
-
-## Lutris and other Wine prefixes
-
-BL Launcher is a normal Windows executable, so it runs under Lutris's Wine
-runner without a Linux helper. Add a Lutris game entry for BL Launcher (or run
-it through the runner directly) with:
-
-- **Wine prefix**: the prefix where Battlefield 3 and EA App are installed.
-- **Wine version**: the same runner that runs Battlefield 3.
-- **Executable**: `bl-native.exe`.
-
-The first sign-in downloads and installs WebView2 into that prefix
-automatically. EA App must be installed and signed in there; BL Launcher starts
-BF3 through EA App. **Open from Steam** is only shown for a Steam instance.
-
-Settings → **Game instance** lists every copy found in the registry, EA App
-offers, Steam libraries and Lutris configs, and lets you switch between them.
-Rescan after installing or moving a copy. The launcher accepts `--instance <id>`,
-`--dir <folder>` and `--prefix <path>` for scripts.
+Sign-in errors are saved to `%LOCALAPPDATA%\com.bl.launcher.native\login-error.txt`.
 
 ## Game folder and HUD fix
 

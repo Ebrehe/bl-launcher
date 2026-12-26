@@ -136,13 +136,22 @@ fn compose(existing: &str, wrapper: Option<&str>) -> String {
     }
 }
 
+/// True when `option` starts this copy of BL Launcher: through its managed script, or
+/// through `bl-launcher-steam.sh` shipped next to the exe (docs/linux.md, Steam setup).
+fn starts_this_copy(option: &str, managed: Option<&str>, exe: Option<&str>) -> bool {
+    managed.is_some_and(|w| option.contains(w.trim_end()))
+        || (option.contains(MARK) && exe.is_some_and(|e| option.contains(&format!("\"{e}\""))))
+}
+
 /// See super::steam_launch_status. `session`: Steam started this prefix's Wine (Play), so
 /// closing Steam would close BL Launcher too.
 pub fn status() -> Value {
     let Some(steam) = find() else { return json!({ "steam": false, "linux": true }) };
     let Some(file) = super::localconfig(&steam) else { return json!({ "steam": true, "account": false, "linux": true }) };
     let option = super::read_option(&file).unwrap_or_default();
-    let on = wrapper().is_ok_and(|w| option.contains(w.trim_end()));
+    let managed = wrapper().ok();
+    let exe = std::env::current_exe().ok().and_then(|p| wine::unix_path(&p));
+    let on = starts_this_copy(&option, managed.as_deref(), exe.as_deref());
     if on {
         let _ = write_script();
     }
@@ -281,6 +290,17 @@ mod tests {
         let old = "sh \"/old/prefix/com.bl.launcher.native/bl-launcher-steam.sh\" \"/old/bl-native.exe\" %command% -noBorder";
         assert_eq!(compose(old, Some(OURS)), format!("{OURS}%command% -noBorder"));
         assert_eq!(compose(old, None), "-noBorder");
+    }
+
+    #[test]
+    fn a_shipped_script_for_this_exe_counts_as_ours() {
+        let exe = "/games/bl-launcher/bl-native.exe";
+        let managed = format!("sh \"/pfx/bl-launcher-steam.sh\" \"{exe}\" ");
+        let shipped = format!("sh \"/games/bl-launcher/bl-launcher-steam.sh\" \"{exe}\" ");
+        assert!(starts_this_copy(&format!("{shipped}%command%"), None, Some(exe)));
+        assert!(starts_this_copy(&format!("{managed}%command%"), Some(&managed), Some(exe)));
+        assert!(!starts_this_copy(&format!("{shipped}%command%"), None, Some("/other/bl-native.exe")));
+        assert!(!starts_this_copy("sh \"/x/bl-launcher-steam.sh\" \"/x/bl-native.exe\" %command%", None, None));
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod gamepad;
 mod game;
 mod gear;
 mod images;
+mod instance;
 mod join;
 mod login;
 mod session;
@@ -37,6 +38,15 @@ fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--login") {
         login::run(args.iter().any(|a| a == "--silent"));
+    }
+    // Instance selection for scripts/helpers: --instance <id>, --dir <folder>, --prefix <path>.
+    let arg_value = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str);
+    if let Some(id) = arg_value("--instance") {
+        let _ = instance::select(id);
+    } else if let Some(dir) = arg_value("--dir") {
+        let _ = instance::set_manual_dir(dir);
+    } else if let Some(prefix) = arg_value("--prefix") {
+        let _ = instance::select_prefix(prefix);
     }
     update::after_start(&args);
     if !single::acquire() {

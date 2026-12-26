@@ -237,6 +237,9 @@ fn steam_running() -> bool {
 /// copy), `option` (the whole launch option), `own` (the user's part of it), `running`; with the
 /// Linux client also `linux` and `session` (see linux::status).
 pub fn steam_launch_status() -> Value {
+    if !crate::instance::steam_allowed() {
+        return json!({ "steam": false, "non_steam": true, "linux": crate::wine::active() });
+    }
     if crate::wine::active() {
         return linux::status();
     }
@@ -255,6 +258,9 @@ pub fn steam_launch_status() -> Value {
 /// Turns "Play opens BL Launcher" on or off. Closes Steam first (it rewrites the file on exit),
 /// keeps a backup, and starts Steam again. Ok: what to tell the user.
 pub fn steam_launch_setup(enable: bool) -> Result<String, String> {
+    if !crate::instance::steam_allowed() {
+        return Err("Open from Steam only applies to the Steam copy of Battlefield 3.".into());
+    }
     if crate::wine::active() {
         return linux::setup(enable);
     }
@@ -282,7 +288,7 @@ pub fn steam_launch_setup(enable: bool) -> Result<String, String> {
 
 /// Under Wine: keeps the Linux "Open from Steam" script current after an update.
 pub fn after_start() {
-    if crate::wine::active() {
+    if crate::wine::active() && crate::instance::steam_allowed() {
         linux::refresh();
     }
 }

@@ -222,25 +222,98 @@ pub fn poll(http: &reqwest::blocking::Client) -> Result<Option<Event>, ()> {
     Ok(parse(&text))
 }
 
-/// The installed BF3 base game offer and whether it is running (Battlelog: last installed
-/// BASE_GAME that is playable).
-pub fn main_offer() -> Option<(String, bool)> {
-    let v: Value = client(Duration::from_secs(5))?
+/// One offer from the EA app's `/game/status` answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    pub id: String,
+    pub content_type: String,
+    pub state: String,
+    pub play_state: String,
+    pub install_dir: Option<String>,
+}
+
+/// All Battlefield 3 offers known to the running EA app.
+pub fn offers(timeout: Duration) -> Option<Vec<Offer>> {
+    let v: Value = client(timeout)?
         .get(format!("{EA}/game/status?masterTitleId={BF3_MASTER_TITLE}"))
         .header("Origin", ORIGIN)
         .send()
         .ok()?
         .json()
         .ok()?;
-    let offers = v["offers"].as_array()?;
-    let playing = offers.iter().any(|o| o["contentType"] == "BASE_GAME" && o["playState"] == "PLAYING");
-    let offer = offers.iter().filter(|o| o["contentType"] == "BASE_GAME" && o["state"] == "INSTALLED" && o["playState"] != "NOT_PLAYABLE").last()?;
-    Some((offer["offerId"].as_str()?.to_string(), playing))
+    let arr = v["offers"].as_array()?;
+    Some(
+        arr.iter()
+            .filter_map(|o| {
+                let id = o["offerId"].as_str()?.to_string();
+                let install_dir = ["installPath", "installLocation", "installDir", "install_path", "install_location", "path"]
+                    .iter()
+                    .find_map(|k| o[*k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from));
+                Some(Offer {
+                    id,
+                    content_type: o["contentType"].as_str().unwrap_or_default().to_string(),
+                    state: o["state"].as_str().unwrap_or_default().to_string(),
+                    play_state: o["playState"].as_str().unwrap_or_default().to_string(),
+                    install_dir,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn offer_path_key(p: &str) -> String {
+    let mut s = p.trim().trim_matches('"').replace('/', "\\");
+    if s.starts_with('\\') && !s.starts_with("\\\\") {
+        s = format!("z:{s}");
+    }
+    if s.starts_with(r"\\?\") {
+        s = s[4..].to_string();
+    }
+    s.trim_end_matches('\\').to_ascii_lowercase()
+}
+
+/// Pick the installed BASE_GAME offer for an instance: its saved offer ID, else its install
+/// path, else (for Steam copies) a Steam library offer, else the last installed offer.
+fn choose_offer(offers: &[Offer], offer_id: Option<&str>, game_dir: Option<&str>, is_steam: bool) -> Option<Offer> {
+    let installed: Vec<&Offer> = offers
+        .iter()
+        .filter(|o| o.content_type == "BASE_GAME" && o.state == "INSTALLED" && o.play_state != "NOT_PLAYABLE")
+        .collect();
+    if let Some(id) = offer_id {
+        if let Some(o) = installed.iter().find(|o| o.id == id) {
+            return Some((*o).clone());
+        }
+    }
+    if let Some(dir) = game_dir {
+        let key = offer_path_key(dir);
+        if let Some(o) = installed.iter().find(|o| o.install_dir.as_deref().is_some_and(|p| offer_path_key(p) == key)) {
+            return Some((*o).clone());
+        }
+    }
+    if is_steam {
+        if let Some(o) = installed.iter().filter(|o| o.install_dir.as_deref().is_some_and(|p| offer_path_key(p).contains(r"steamapps\common"))).last() {
+            return Some((*o).clone());
+        }
+    }
+    installed.last().map(|o| (*o).clone())
+}
+
+/// The installed BF3 base game offer for an instance and whether any offer is playing.
+pub fn offer_for(instance: Option<&crate::instance::Instance>, timeout: Duration) -> Option<(String, bool)> {
+    let offers = offers(timeout)?;
+    let playing = offers.iter().any(|o| o.content_type == "BASE_GAME" && o.play_state == "PLAYING");
+    let chosen = choose_offer(
+        &offers,
+        instance.and_then(|i| i.offer_id.as_deref()),
+        instance.map(|i| i.game_dir.as_str()),
+        instance.is_some_and(|i| i.source == crate::instance::Source::Steam),
+    )?;
+    Some((chosen.id, playing))
 }
 
 /// True while the EA app reports Battlefield 3 as playing.
 pub fn playing() -> bool {
-    main_offer().is_some_and(|o| o.1)
+    offers(Duration::from_secs(5)).is_some_and(|o| o.iter().any(|x| x.content_type == "BASE_GAME" && x.play_state == "PLAYING"))
 }
 
 /// Battlelog's killGame: ask the helper, then wait up to 15 s for the game to stop playing.
@@ -324,5 +397,17 @@ mod tests {
         assert!(m.message.ends_with("Stated reason: bad name"));
         let Some(Event::Alert(w)) = parse("VENICE-GAME\tAlert\t28\t1\t0") else { panic!() };
         assert_eq!(meaning(&w).severity, Severity::Warning);
+    }
+
+    #[test]
+    fn selects_offer_for_instance() {
+        let offer = |id: &str, path: &str, state: &str| Offer {
+            id: id.into(), content_type: "BASE_GAME".into(), state: state.into(), play_state: "READY".into(), install_dir: Some(path.into()),
+        };
+        let offers = vec![offer("steam-offer", r"D:\SteamLibrary\steamapps\common\Battlefield 3", "INSTALLED"), offer("ea-offer", r"C:\Games\EA\Battlefield 3", "INSTALLED")];
+        assert_eq!(choose_offer(&offers, Some("ea-offer"), None, false).unwrap().id, "ea-offer");
+        assert_eq!(choose_offer(&offers, None, Some(r"c:\games\ea\battlefield 3\"), false).unwrap().id, "ea-offer");
+        assert_eq!(choose_offer(&offers, None, Some(r"D:\SteamLibrary\steamapps\common\Battlefield 3"), true).unwrap().id, "steam-offer");
+        assert_eq!(choose_offer(&offers, Some("missing"), None, true).unwrap().id, "steam-offer");
     }
 }

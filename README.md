@@ -40,10 +40,10 @@ Get `bl-native.exe` from the [latest release](https://github.com/Ebrehe/bl-launc
 
 You need Battlefield 3 in the EA app (Steam or EA copy) and an EA account with a BF3 soldier.
 
-On Linux, also get [`bl-launcher-steam.sh`](native/src/steam/bl-launcher-steam.sh)
-for the Steam setup, then follow the [Steam/Lutris guide](docs/linux.md). No
-Wine or Python commands are needed: paste one launch option for Steam, or add
-`bl-native.exe` as a Lutris Wine game entry.
+On Linux, the release also includes `bl-launcher-steam.sh` for the Steam setup;
+follow the [Steam/Lutris guide](docs/linux.md). No Wine or Python commands are
+needed: paste one launch option for Steam, or add `bl-native.exe` as a Lutris
+Wine game entry.
 
 ## Building
 

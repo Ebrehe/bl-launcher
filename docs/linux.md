@@ -9,8 +9,9 @@ where your EA Play copy is installed.
 
 - Battlefield 3 launched once, with EA App installed and an EA login that works.
 - `bl-native.exe` from a release or built as shown below.
-- For the Steam setup: `bl-launcher-steam.sh` from this repository
-  ([`native/src/steam/bl-launcher-steam.sh`](../native/src/steam/bl-launcher-steam.sh)).
+- For the Steam setup: `bl-launcher-steam.sh`, shipped with the
+  [release](https://github.com/Ebrehe/bl-launcher/releases/latest) (also in this
+  repository: [`native/src/steam/bl-launcher-steam.sh`](../native/src/steam/bl-launcher-steam.sh)).
 
 The first sign-in downloads and installs WebView2 into the prefix
 automatically, with progress shown in the status line; no separate setup
@@ -22,7 +23,7 @@ No Wine commands and no Python are needed. Put the two files in a folder, for
 example `~/Games/bl-launcher/`, and tell Steam to start BL Launcher before
 Battlefield 3:
 
-1. Extract `bl-native.exe` and `bl-launcher-steam.sh` into
+1. Extract `bl-native.exe` and `bl-launcher-steam.sh` from the release into
    `~/Games/bl-launcher/` (or any other folder; keep both files there and don't
    move the folder afterwards).
 2. In Steam, right-click **Battlefield 3** → **Properties** → **Launch
